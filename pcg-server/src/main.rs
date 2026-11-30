@@ -5,7 +5,7 @@ use axum::{
     Router,
 };
 use hyper::StatusCode;
-use std::{fs, net::SocketAddr, path::PathBuf};
+use std::{env::VarError, fs, net::SocketAddr, path::PathBuf};
 use tokio::net::TcpListener;
 use tower_http::services::ServeDir;
 use tracing::{debug, info, Level};
@@ -68,9 +68,10 @@ async fn serve_upload_form() -> impl IntoResponse {
 
 fn legacy_renderer_default() -> bool {
     match std::env::var("PCG_LEGACY_GRAPH_RENDERER").as_deref() {
-        Ok("true" | "1") => true,
-        Ok("false" | "0" | "") | Err(_) => false,
+        Ok("true" | "1") | Err(VarError::NotPresent) => true,
+        Ok("false" | "0" | "") => false,
         Ok(value) => panic!("Invalid PCG_LEGACY_GRAPH_RENDERER value: {value}"),
+        Err(error) => panic!("Failed to read PCG_LEGACY_GRAPH_RENDERER: {error}"),
     }
 }
 

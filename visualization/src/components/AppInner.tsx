@@ -94,7 +94,7 @@ export const AppInner: React.FC<AppInnerProps> = ({
   const [showUnwindEdges] = useState(false);
   const [showPCG, setShowPCG] = useLocalStorageBool("showPCG", true);
   const [renderer, setRenderer] = useState<PcgRenderer>(() =>
-    new URLSearchParams(window.location.search).get("renderer") === "dot" ? "dot" : "svg"
+    new URLSearchParams(window.location.search).get("renderer") === "svg" ? "svg" : "dot"
   );
   useEffect(() => {
     const url = new URL(window.location.href);

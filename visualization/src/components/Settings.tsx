@@ -95,8 +95,8 @@ export default function Settings({
         <label style={{ display: "block", marginBottom: "10px" }}>
           PCG renderer{" "}
           <select value={renderer} onChange={(e) => setRenderer(e.target.value as PcgRenderer)}>
-            <option value="svg">Rust SVG</option>
-            <option value="dot">Graphviz (legacy)</option>
+            <option value="dot">Graphviz</option>
+            <option value="svg">Custom Hypergraph SVG</option>
           </select>
         </label>
         <label style={{ display: "block", marginBottom: "10px" }}>

@@ -35,14 +35,18 @@ cargo +stable test --manifest-path pcg-svg/Cargo.toml
 ```
 
 PCG snapshot generation writes `.svg`, `.svg.json` (hover metadata), and
-`.hypergraph.json` beside the existing `.dot` files. The viewer loads the SVG;
-older archives without SVG continue to use DOT. MIR and auxiliary DOT views
-continue to use their existing renderer.
+`.hypergraph.json` beside the existing `.dot` files when the custom hypergraph
+renderer is enabled. MIR and auxiliary DOT views continue to use their existing
+renderer.
 
 `PCG_LEGACY_GRAPH_RENDERER=true` skips native SVG generation and removes stale
-native files for rewritten snapshots. The viewer defaults to Rust SVG and offers
-a Graphviz option under **Settings → PCG renderer**. Older or legacy snapshots
-without SVG fall back to DOT.
+native files for rewritten snapshots.
+
+The web upload form defaults to **Graphviz**. Select **Custom Hypergraph SVG** to
+generate SVG as well as DOT. In the viewer, use **Settings → PCG renderer** to
+change renderers. Trace URLs without a `renderer` parameter open with Graphviz.
+If Custom Hypergraph SVG is selected for a snapshot without SVG, the viewer
+shows Graphviz.
 
 To reproduce a snapshot without running the compiler:
 
