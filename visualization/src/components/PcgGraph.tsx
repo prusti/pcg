@@ -337,7 +337,7 @@ const PcgGraph: React.FC<PcgGraphProps> = ({
     >
       {renderer === "svg" && loadedRenderer === "dot" && (
         <div role="status" style={{ padding: "8px" }}>
-          Rust SVG is unavailable for this snapshot; showing Graphviz.
+          Custom Hypergraph SVG is unavailable for this snapshot. Showing Graphviz.
         </div>
       )}
       {error && <div role="alert" style={{ padding: "8px" }}>{error}</div>}
