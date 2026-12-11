@@ -611,7 +611,7 @@ impl<'tcx, Kind: RegionIdxMarker> From<LifetimeProjection<'tcx, MaybeLabelledPla
 }
 
 impl<'tcx, T> LifetimeProjection<'tcx, T> {
-    pub(crate) fn can_be_future_in_ty<'a, Ctxt: HasBorrowCheckerCtxt<'a, 'tcx>, P>(
+    pub(crate) fn may_be_nested_under_mut<'a, Ctxt: HasBorrowCheckerCtxt<'a, 'tcx>, P>(
         &self,
         ctxt: Ctxt,
     ) -> bool
@@ -620,7 +620,7 @@ impl<'tcx, T> LifetimeProjection<'tcx, T> {
         T: HasTy<'tcx, Ctxt> + PcgLifetimeProjectionBaseLike<'tcx, P>,
     {
         let lifetime: GeneralizedLifetime<'tcx> = self.region(ctxt);
-        ctxt.can_be_future_in_ty(lifetime, self.base_ty(ctxt))
+        ctxt.may_be_nested_under_mut(lifetime, self.base_ty(ctxt))
     }
 }
 

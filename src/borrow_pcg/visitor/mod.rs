@@ -30,9 +30,9 @@ pub trait LifetimeKind<'tcx>: Sized + Copy + PartialEq + Eq + std::fmt::Debug + 
 }
 
 pub(crate) trait LifetimeDataCtxt<'tcx, Kind: LifetimeKind<'tcx>> {
-    /// Whether a projection for `kind` on a place of type `ty` can be a future
-    /// (mutable/output) projection.
-    fn can_be_future_in_ty(&self, kind: Kind, ty: ty::Ty<'tcx>) -> bool;
+    /// Whether `kind` may appear nested under mutable access in `ty` (without
+    /// an enclosing shared reference).
+    fn may_be_nested_under_mut(&self, kind: Kind, ty: ty::Ty<'tcx>) -> bool;
 }
 
 impl<'tcx> LifetimeKind<'tcx> for PcgRegion<'tcx> {
@@ -40,8 +40,8 @@ impl<'tcx> LifetimeKind<'tcx> for PcgRegion<'tcx> {
 }
 
 impl<'tcx, Ctxt: Copy + HasTyCtxt<'tcx>> LifetimeDataCtxt<'tcx, PcgRegion<'tcx>> for Ctxt {
-    fn can_be_future_in_ty(&self, kind: PcgRegion<'tcx>, ty: ty::Ty<'tcx>) -> bool {
-        generalized_lifetime_can_be_future_in_ty(self.tcx(), kind.into(), ty)
+    fn may_be_nested_under_mut(&self, kind: PcgRegion<'tcx>, ty: ty::Ty<'tcx>) -> bool {
+        generalized_lifetime_may_be_nested_under_mut(self.tcx(), kind.into(), ty)
     }
 }
 
@@ -58,8 +58,8 @@ impl<'tcx> From<ty::Region<'tcx>> for GeneralizedLifetime<'tcx> {
 impl<'tcx, Ctxt: Copy + HasTyCtxt<'tcx>> LifetimeDataCtxt<'tcx, GeneralizedLifetime<'tcx>>
     for Ctxt
 {
-    fn can_be_future_in_ty(&self, kind: GeneralizedLifetime<'tcx>, ty: ty::Ty<'tcx>) -> bool {
-        generalized_lifetime_can_be_future_in_ty(self.tcx(), kind, ty)
+    fn may_be_nested_under_mut(&self, kind: GeneralizedLifetime<'tcx>, ty: ty::Ty<'tcx>) -> bool {
+        generalized_lifetime_may_be_nested_under_mut(self.tcx(), kind, ty)
     }
 }
 
@@ -295,13 +295,13 @@ fn ty_contains_lifetime<'tcx>(ty: ty::Ty<'tcx>, target: GeneralizedLifetime<'tcx
     }
 }
 
-struct FutureLifetimeVisitor<'tcx> {
+struct NestedUnderMutVisitor<'tcx> {
     tcx: ty::TyCtxt<'tcx>,
     target: GeneralizedLifetime<'tcx>,
     found: bool,
 }
 
-impl<'tcx> TypeVisitor<ty::TyCtxt<'tcx>> for FutureLifetimeVisitor<'tcx> {
+impl<'tcx> TypeVisitor<ty::TyCtxt<'tcx>> for NestedUnderMutVisitor<'tcx> {
     fn visit_ty(&mut self, t: ty::Ty<'tcx>) {
         if self.found {
             return;
@@ -363,12 +363,12 @@ impl<'tcx> TypeVisitor<ty::TyCtxt<'tcx>> for FutureLifetimeVisitor<'tcx> {
     }
 }
 
-fn generalized_lifetime_can_be_future_in_ty<'tcx>(
+fn generalized_lifetime_may_be_nested_under_mut<'tcx>(
     tcx: ty::TyCtxt<'tcx>,
     lifetime: GeneralizedLifetime<'tcx>,
     ty: ty::Ty<'tcx>,
 ) -> bool {
-    let mut visitor = FutureLifetimeVisitor {
+    let mut visitor = NestedUnderMutVisitor {
         tcx,
         target: lifetime,
         found: false,

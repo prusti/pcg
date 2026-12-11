@@ -651,7 +651,7 @@ impl<Kind: RegionIdxMarker> FunctionShape<Kind> {
         };
         for input in &arg_projections {
             for output in &arg_projections {
-                if ctxt.can_be_future_in_ty(output.region, output.ty)
+                if ctxt.may_be_nested_under_mut(output.region, output.ty)
                     && shape_data.outlives(input.region, output.region, ctxt)
                 {
                     tracing::debug!("{input} outlives {output}");
