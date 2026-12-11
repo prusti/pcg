@@ -7,10 +7,7 @@ use crate::{
             ExtractRegionsCtxt, Generalized, HasTy, LifetimeProjectionIdx, PcgRegion, Region,
             default_region_display_output,
         },
-        visitor::{
-            GeneralizedLifetime, extract_generalized_lifetimes, extract_regions,
-            region_is_invariant_in_type,
-        },
+        visitor::{GeneralizedLifetime, extract_generalized_lifetimes, extract_regions},
     },
     error::{PcgError, PcgUnsupportedError},
     owned_pcg::RepackGuide,
@@ -428,10 +425,6 @@ impl<'tcx, Ctxt> HasTy<'tcx, Ctxt> for ty::Ty<'tcx> {
 
 pub trait HasTyCtxt<'tcx> {
     fn tcx(&self) -> TyCtxt<'tcx>;
-
-    fn region_is_invariant_in_type(&self, region: PcgRegion<'tcx>, ty: ty::Ty<'tcx>) -> bool {
-        region_is_invariant_in_type(self.tcx(), region, ty)
-    }
 }
 
 impl<'tcx> HasTyCtxt<'tcx> for TyCtxt<'tcx> {

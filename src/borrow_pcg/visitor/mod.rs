@@ -40,7 +40,7 @@ impl<'tcx> LifetimeKind<'tcx> for PcgRegion<'tcx> {
 
 impl<'tcx, Ctxt: Copy + HasTyCtxt<'tcx>> LifetimeDataCtxt<'tcx, PcgRegion<'tcx>> for Ctxt {
     fn is_invariant_in_type(&self, kind: PcgRegion<'tcx>, ty: ty::Ty<'tcx>) -> bool {
-        region_is_invariant_in_type(self.tcx(), kind, ty)
+        generalized_lifetime_is_invariant_in_type(self.tcx(), kind.into(), ty)
     }
 }
 
@@ -62,30 +62,35 @@ impl<'tcx, Ctxt: Copy + HasTyCtxt<'tcx>> LifetimeDataCtxt<'tcx, GeneralizedLifet
     }
 }
 
+fn super_visit_borrowed_data_ty<'tcx, V: TypeVisitor<ty::TyCtxt<'tcx>, Result = ()>>(
+    visitor: &mut V,
+    ty: ty::Ty<'tcx>,
+) {
+    match ty.kind() {
+        ty::TyKind::Dynamic(_, region, ..) => {
+            // TODO: predicates?
+            visitor.visit_region(*region);
+        }
+        // TODO: Justify why function pointers are ignored
+        ty::TyKind::FnPtr(_, _) => {}
+        ty::TyKind::Closure(_, args) => {
+            for upvar_ty in args.as_closure().upvar_tys() {
+                visitor.visit_ty(upvar_ty);
+            }
+        }
+        _ => {
+            ty.super_visit_with(visitor);
+        }
+    }
+}
+
 struct LifetimeExtractor<'tcx> {
     lifetimes: Vec<ty::Region<'tcx>>,
 }
 
 impl<'tcx> TypeVisitor<ty::TyCtxt<'tcx>> for LifetimeExtractor<'tcx> {
     fn visit_ty(&mut self, ty: ty::Ty<'tcx>) {
-        match ty.kind() {
-            ty::TyKind::Dynamic(_, region, ..) => {
-                // TODO: predicates?
-                self.visit_region(*region);
-            }
-            //  TODO: Justify why function pointers are ignored
-            ty::TyKind::FnPtr(_, _) => {}
-            ty::TyKind::Closure(_, args) => {
-                let closure_args = args.as_closure();
-                let upvar_tys = closure_args.upvar_tys();
-                for ty in upvar_tys {
-                    self.visit_ty(ty);
-                }
-            }
-            _ => {
-                ty.super_visit_with(self);
-            }
-        }
+        super_visit_borrowed_data_ty(self, ty);
     }
     fn visit_region(&mut self, rr: ty::Region<'tcx>) {
         if !self.lifetimes.contains(&rr) {
@@ -236,30 +241,11 @@ impl<'tcx> TypeVisitor<ty::TyCtxt<'tcx>> for GeneralizedLifetimeExtractor<'_, 't
         if self.is_full() {
             return;
         }
-        match ty.kind() {
-            ty::TyKind::Param(param_ty) => {
-                let opaque = OpaqueTy::Param(*param_ty);
-                self.push_if_absent(GeneralizedLifetime::RegionsIn(opaque));
-                self.push_trait_bound_regions_for(opaque);
-            }
-            ty::TyKind::Alias(..) => {
-                let opaque = OpaqueTy::Alias(ty);
-                self.push_if_absent(GeneralizedLifetime::RegionsIn(opaque));
-                self.push_trait_bound_regions_for(opaque);
-            }
-            ty::TyKind::Dynamic(_, region, ..) => {
-                self.visit_region(*region);
-            }
-            ty::TyKind::FnPtr(_, _) => {}
-            ty::TyKind::Closure(_, args) => {
-                let closure_args = args.as_closure();
-                for ty in closure_args.upvar_tys() {
-                    self.visit_ty(ty);
-                }
-            }
-            _ => {
-                ty.super_visit_with(self);
-            }
+        if let Ok(opaque) = OpaqueTy::try_from(ty) {
+            self.push_if_absent(GeneralizedLifetime::RegionsIn(opaque));
+            self.push_trait_bound_regions_for(opaque);
+        } else {
+            super_visit_borrowed_data_ty(self, ty);
         }
     }
     fn visit_region(&mut self, rr: ty::Region<'tcx>) {
@@ -367,23 +353,14 @@ impl<'tcx> TypeVisitor<ty::TyCtxt<'tcx>> for TyVarianceVisitor<'tcx> {
                 // Shared references and const raw pointers cannot mutate what
                 // lies behind them, so do not recurse into `ty`.
             }
-            ty::TyKind::FnPtr(_, _) => {}
-            ty::TyKind::Closure(_, args) => {
-                for upvar_ty in args.as_closure().upvar_tys() {
-                    self.visit_ty(upvar_ty);
-                    if self.found {
-                        return;
-                    }
-                }
-            }
             _ => {
-                t.super_visit_with(self);
+                super_visit_borrowed_data_ty(self, t);
             }
         }
     }
 }
 
-pub(crate) fn generalized_lifetime_is_invariant_in_type<'tcx>(
+fn generalized_lifetime_is_invariant_in_type<'tcx>(
     tcx: ty::TyCtxt<'tcx>,
     lifetime: GeneralizedLifetime<'tcx>,
     ty: ty::Ty<'tcx>,
@@ -395,12 +372,4 @@ pub(crate) fn generalized_lifetime_is_invariant_in_type<'tcx>(
     };
     ty.visit_with(&mut visitor);
     visitor.found
-}
-
-pub(crate) fn region_is_invariant_in_type<'tcx>(
-    tcx: ty::TyCtxt<'tcx>,
-    region: PcgRegion<'tcx>,
-    ty: ty::Ty<'tcx>,
-) -> bool {
-    generalized_lifetime_is_invariant_in_type(tcx, region.into(), ty)
 }
