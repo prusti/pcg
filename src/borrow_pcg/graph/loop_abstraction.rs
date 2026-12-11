@@ -796,7 +796,7 @@ fn add_rp_block_edges<'mir, 'tcx, Ctxt: HasBorrowCheckerCtxt<'mir, 'tcx> + HasSe
             let mut_rps = flow_rps
                 .iter()
                 .filter_map(|rp| {
-                    if rp.is_invariant_in_type(ctxt)
+                    if rp.can_be_future_in_ty(ctxt)
                         && ctxt.bc().outlives_generalized(
                             rp.region(ctxt),
                             blocked_rp.region(ctxt),

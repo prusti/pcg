@@ -30,8 +30,9 @@ pub trait LifetimeKind<'tcx>: Sized + Copy + PartialEq + Eq + std::fmt::Debug + 
 }
 
 pub(crate) trait LifetimeDataCtxt<'tcx, Kind: LifetimeKind<'tcx>> {
-    /// Whether this lifetime appears in an invariant (mutable) position in `ty`.
-    fn is_invariant_in_type(&self, kind: Kind, ty: ty::Ty<'tcx>) -> bool;
+    /// Whether a projection for `kind` on a place of type `ty` can be a future
+    /// (mutable/output) projection.
+    fn can_be_future_in_ty(&self, kind: Kind, ty: ty::Ty<'tcx>) -> bool;
 }
 
 impl<'tcx> LifetimeKind<'tcx> for PcgRegion<'tcx> {
@@ -39,8 +40,8 @@ impl<'tcx> LifetimeKind<'tcx> for PcgRegion<'tcx> {
 }
 
 impl<'tcx, Ctxt: Copy + HasTyCtxt<'tcx>> LifetimeDataCtxt<'tcx, PcgRegion<'tcx>> for Ctxt {
-    fn is_invariant_in_type(&self, kind: PcgRegion<'tcx>, ty: ty::Ty<'tcx>) -> bool {
-        generalized_lifetime_is_invariant_in_type(self.tcx(), kind.into(), ty)
+    fn can_be_future_in_ty(&self, kind: PcgRegion<'tcx>, ty: ty::Ty<'tcx>) -> bool {
+        generalized_lifetime_can_be_future_in_ty(self.tcx(), kind.into(), ty)
     }
 }
 
@@ -57,8 +58,8 @@ impl<'tcx> From<ty::Region<'tcx>> for GeneralizedLifetime<'tcx> {
 impl<'tcx, Ctxt: Copy + HasTyCtxt<'tcx>> LifetimeDataCtxt<'tcx, GeneralizedLifetime<'tcx>>
     for Ctxt
 {
-    fn is_invariant_in_type(&self, kind: GeneralizedLifetime<'tcx>, ty: ty::Ty<'tcx>) -> bool {
-        generalized_lifetime_is_invariant_in_type(self.tcx(), kind, ty)
+    fn can_be_future_in_ty(&self, kind: GeneralizedLifetime<'tcx>, ty: ty::Ty<'tcx>) -> bool {
+        generalized_lifetime_can_be_future_in_ty(self.tcx(), kind, ty)
     }
 }
 
@@ -294,13 +295,13 @@ fn ty_contains_lifetime<'tcx>(ty: ty::Ty<'tcx>, target: GeneralizedLifetime<'tcx
     }
 }
 
-struct TyVarianceVisitor<'tcx> {
+struct FutureLifetimeVisitor<'tcx> {
     tcx: ty::TyCtxt<'tcx>,
     target: GeneralizedLifetime<'tcx>,
     found: bool,
 }
 
-impl<'tcx> TypeVisitor<ty::TyCtxt<'tcx>> for TyVarianceVisitor<'tcx> {
+impl<'tcx> TypeVisitor<ty::TyCtxt<'tcx>> for FutureLifetimeVisitor<'tcx> {
     fn visit_ty(&mut self, t: ty::Ty<'tcx>) {
         if self.found {
             return;
@@ -316,8 +317,8 @@ impl<'tcx> TypeVisitor<ty::TyCtxt<'tcx>> for TyVarianceVisitor<'tcx> {
                     self.found = true;
                 } else if matches!(self.target, GeneralizedLifetime::Region(_)) {
                     // Only recurse into alias args for concrete regions, so
-                    // e.g. `(&X, <X as Trait>::Assoc)` does not treat
-                    // `RegionsIn(X)` as invariant via the alias's self type.
+                    // e.g. `(&X, <X as Trait>::Assoc)` does not mark
+                    // `RegionsIn(X)` via the alias's self type.
                     t.super_visit_with(self);
                 }
             }
@@ -360,12 +361,12 @@ impl<'tcx> TypeVisitor<ty::TyCtxt<'tcx>> for TyVarianceVisitor<'tcx> {
     }
 }
 
-fn generalized_lifetime_is_invariant_in_type<'tcx>(
+fn generalized_lifetime_can_be_future_in_ty<'tcx>(
     tcx: ty::TyCtxt<'tcx>,
     lifetime: GeneralizedLifetime<'tcx>,
     ty: ty::Ty<'tcx>,
 ) -> bool {
-    let mut visitor = TyVarianceVisitor {
+    let mut visitor = FutureLifetimeVisitor {
         tcx,
         target: lifetime,
         found: false,

@@ -440,7 +440,7 @@ impl<'a> FromMutref<'a> for &'a mut i32 {
         //     'b outlives 'b (reflexive).
         //
         //   self|RegionsIn(Self) → self|RegionsIn(Self):
-        //     Reflexive; RegionsIn(Self) is invariant in &'b mut Self.
+        //     Reflexive; RegionsIn(Self) can be a future in &'b mut Self.
         //
         //   self|RegionsIn(Self) → result|'b:
         //     RegionsIn(Self) → Region('b) (implied bound from &'b mut Self).
