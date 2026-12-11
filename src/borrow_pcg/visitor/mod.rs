@@ -325,25 +325,27 @@ impl<'tcx> TypeVisitor<ty::TyCtxt<'tcx>> for FutureLifetimeVisitor<'tcx> {
             ty::TyKind::Adt(def_id, substs) => {
                 let variances = self.tcx.variances_of(def_id.did());
                 for (arg, &variance) in substs.iter().zip(variances.iter()) {
-                    if let Some(region) = arg.as_region() {
-                        if variance == ty::Variance::Invariant
-                            && self.target == GeneralizedLifetime::Region(region.into())
-                        {
-                            self.found = true;
-                            return;
-                        }
-                    } else if let Some(arg_ty) = arg.as_type() {
-                        if variance == ty::Variance::Invariant {
-                            if ty_contains_lifetime(arg_ty, self.target) {
+                    match variance {
+                        ty::Variance::Invariant => {
+                            if arg.as_region().is_some_and(|region| {
+                                self.target == GeneralizedLifetime::Region(region.into())
+                            }) || arg
+                                .as_type()
+                                .is_some_and(|arg_ty| ty_contains_lifetime(arg_ty, self.target))
+                            {
                                 self.found = true;
                                 return;
                             }
-                        } else {
-                            self.visit_ty(arg_ty);
-                            if self.found {
-                                return;
+                        }
+                        ty::Variance::Covariant => {
+                            if let Some(arg_ty) = arg.as_type() {
+                                self.visit_ty(arg_ty);
+                                if self.found {
+                                    return;
+                                }
                             }
                         }
+                        ty::Variance::Contravariant | ty::Variance::Bivariant => {}
                     }
                 }
             }

@@ -729,3 +729,20 @@ fn test_shared_generic_with_alias_no_spurious_self_edge() {
     );
     assert_sig_and_call_shape(input, "shared_and_alias", expected);
 }
+
+#[test]
+fn test_contravariant_adt_generic_no_self_edge() {
+    let input = r#"
+        fn caller<X>(c: Contra<X>) {
+            take_contra(c);
+        }
+
+        struct Contra<T>(fn(T));
+
+        fn take_contra<X>(c: Contra<X>) {
+            let _ = c.0;
+        }
+    "#;
+    let expected = make_shape(&[arg_in(0, 0)], &[], &[]);
+    assert_sig_and_call_shape(input, "take_contra", expected);
+}
