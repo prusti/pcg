@@ -2,7 +2,6 @@ use derive_more::From;
 use std::{collections::HashMap, hash::Hash};
 
 use crate::{
-    borrow_pcg::region_projection::region_is_invariant_in_type,
     rustc_interface::{
         index::IndexVec,
         middle::ty::{self, TypeSuperVisitable, TypeVisitable, TypeVisitor},
@@ -59,13 +58,7 @@ impl<'tcx, Ctxt: Copy + HasTyCtxt<'tcx>> LifetimeDataCtxt<'tcx, GeneralizedLifet
     for Ctxt
 {
     fn is_invariant_in_type(&self, kind: GeneralizedLifetime<'tcx>, ty: ty::Ty<'tcx>) -> bool {
-        match kind {
-            GeneralizedLifetime::Region(region) => self.is_invariant_in_type(region, ty),
-            // A type parameter `T` that appears in the type is always
-            // considered invariant — any borrows hidden inside could be
-            // affected by the function.
-            GeneralizedLifetime::RegionsIn(_param_ty) => true,
-        }
+        generalized_lifetime_is_invariant_in_type(self.tcx(), kind, ty)
     }
 }
 
@@ -304,4 +297,110 @@ pub(crate) fn has_generalized_lifetime_at(ty: ty::Ty<'_>, idx: usize) -> bool {
     };
     ty.visit_with(&mut visitor);
     visitor.lifetimes.len() > idx
+}
+
+fn ty_contains_lifetime<'tcx>(ty: ty::Ty<'tcx>, target: GeneralizedLifetime<'tcx>) -> bool {
+    match target {
+        GeneralizedLifetime::Region(region) => extract_regions(ty).raw.contains(&region),
+        GeneralizedLifetime::RegionsIn(_) => {
+            extract_generalized_lifetimes(ty, None).raw.contains(&target)
+        }
+    }
+}
+
+struct TyVarianceVisitor<'tcx> {
+    tcx: ty::TyCtxt<'tcx>,
+    target: GeneralizedLifetime<'tcx>,
+    found: bool,
+}
+
+impl<'tcx> TypeVisitor<ty::TyCtxt<'tcx>> for TyVarianceVisitor<'tcx> {
+    fn visit_ty(&mut self, t: ty::Ty<'tcx>) {
+        if self.found {
+            return;
+        }
+        match t.kind() {
+            ty::TyKind::Param(param_ty) => {
+                if self.target == GeneralizedLifetime::RegionsIn(OpaqueTy::Param(*param_ty)) {
+                    self.found = true;
+                }
+            }
+            ty::TyKind::Alias(..) => {
+                if self.target == GeneralizedLifetime::RegionsIn(OpaqueTy::Alias(t)) {
+                    self.found = true;
+                } else if matches!(self.target, GeneralizedLifetime::Region(_)) {
+                    // Only recurse into alias args for concrete regions, so
+                    // e.g. `(&X, <X as Trait>::Assoc)` does not treat
+                    // `RegionsIn(X)` as invariant via the alias's self type.
+                    t.super_visit_with(self);
+                }
+            }
+            ty::TyKind::Adt(def_id, substs) => {
+                let variances = self.tcx.variances_of(def_id.did());
+                for (arg, &variance) in substs.iter().zip(variances.iter()) {
+                    if let Some(region) = arg.as_region() {
+                        if variance == ty::Variance::Invariant
+                            && self.target == GeneralizedLifetime::Region(region.into())
+                        {
+                            self.found = true;
+                            return;
+                        }
+                    } else if let Some(arg_ty) = arg.as_type() {
+                        if variance == ty::Variance::Invariant {
+                            if ty_contains_lifetime(arg_ty, self.target) {
+                                self.found = true;
+                                return;
+                            }
+                        } else {
+                            self.visit_ty(arg_ty);
+                            if self.found {
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            ty::TyKind::RawPtr(ty, mutbl) | ty::TyKind::Ref(_, ty, mutbl) => {
+                if mutbl.is_mut() && ty_contains_lifetime(*ty, self.target) {
+                    self.found = true;
+                }
+                // Shared references and const raw pointers cannot mutate what
+                // lies behind them, so do not recurse into `ty`.
+            }
+            ty::TyKind::FnPtr(_, _) => {}
+            ty::TyKind::Closure(_, args) => {
+                for upvar_ty in args.as_closure().upvar_tys() {
+                    self.visit_ty(upvar_ty);
+                    if self.found {
+                        return;
+                    }
+                }
+            }
+            _ => {
+                t.super_visit_with(self);
+            }
+        }
+    }
+}
+
+pub(crate) fn generalized_lifetime_is_invariant_in_type<'tcx>(
+    tcx: ty::TyCtxt<'tcx>,
+    lifetime: GeneralizedLifetime<'tcx>,
+    ty: ty::Ty<'tcx>,
+) -> bool {
+    let mut visitor = TyVarianceVisitor {
+        tcx,
+        target: lifetime,
+        found: false,
+    };
+    ty.visit_with(&mut visitor);
+    visitor.found
+}
+
+pub(crate) fn region_is_invariant_in_type<'tcx>(
+    tcx: ty::TyCtxt<'tcx>,
+    region: PcgRegion<'tcx>,
+    ty: ty::Ty<'tcx>,
+) -> bool {
+    generalized_lifetime_is_invariant_in_type(tcx, region.into(), ty)
 }

@@ -473,3 +473,259 @@ impl<'a> FromMutref<'a> for &'a mut i32 {
         assert_shape_eq_with_formatter(&sig_shape, &expected, Some(&formatter));
     })
 }
+
+/// Asserts that both [`SigShape::for_fn_sig`] and [`FunctionShape::for_fn_call`]
+/// for `callee_name` match `expected`.
+fn assert_sig_and_call_shape(input: &str, callee_name: &str, expected: &FunctionShape) {
+    run_pcg_on_str(input, BodySelector::FirstFunction, true, |analysis| {
+        let ctxt = analysis.ctxt();
+        let (call, location) = find_call(callee_name, ctxt);
+        let formatter = ShapeLabelFormatter::for_fn_sig(call.fn_def_id(), ctxt.tcx());
+
+        let sig_shape = SigShape::for_fn_sig(call.fn_def_id(), ctxt).unwrap();
+        assert_shape_eq_with_formatter(&sig_shape, expected, Some(&formatter));
+
+        let call_shape = FunctionShape::for_fn_call(call, location, ctxt).unwrap();
+        assert_shape_eq_with_formatter(&call_shape, expected, Some(&formatter));
+    });
+}
+
+#[test]
+fn test_shared_generic_arg_no_self_edge() {
+    let input = r#"
+        fn caller<X>(t: &X, x: &mut i32) {
+            let _r = reborrow_with_shared_arg(t, x);
+        }
+
+        fn reborrow_with_shared_arg<'a, X>(_t: &X, x: &'a mut i32) -> &'a mut i32 {
+            x
+        }
+    "#;
+    let expected = make_shape(
+        &[arg_in(0, 0), arg_in(0, 1), arg_in(1, 0)],
+        &[result(0)],
+        &[(arg_in(1, 0), result(0))],
+    );
+    assert_sig_and_call_shape(input, "reborrow_with_shared_arg", &expected);
+}
+
+#[test]
+fn test_shared_generic_arg_with_outlives() {
+    let input = r#"
+        fn caller<'r, X: 'r>(t: &X, x: &'r mut i32) {
+            let _r = shared_arg_with_outlives(t, x);
+        }
+
+        fn shared_arg_with_outlives<'a, X: 'a>(_t: &X, x: &'a mut i32) -> &'a mut i32 {
+            x
+        }
+    "#;
+    let expected = make_shape(
+        &[arg_in(0, 0), arg_in(0, 1), arg_in(1, 0)],
+        &[result(0)],
+        &[(arg_in(0, 1), result(0)), (arg_in(1, 0), result(0))],
+    );
+    assert_sig_and_call_shape(input, "shared_arg_with_outlives", &expected);
+}
+
+#[test]
+fn test_mut_generic_arg_keeps_self_edge() {
+    let input = r#"
+        fn caller<X>(t: &mut X) {
+            mut_arg(t);
+        }
+
+        fn mut_arg<X>(_t: &mut X) {}
+    "#;
+    let expected = make_shape(
+        &[arg_in(0, 0), arg_in(0, 1)],
+        &[],
+        &[(arg_in(0, 1), arg_out(0, 1))],
+    );
+    assert_sig_and_call_shape(input, "mut_arg", &expected);
+}
+
+#[test]
+fn test_mixed_shared_and_mut_tuple_keeps_self_edge() {
+    let input = r#"
+        fn caller<X>(a: &X, b: &mut X) {
+            shared_and_mut_tuple((a, b));
+        }
+
+        fn shared_and_mut_tuple<X>(_t: (&X, &mut X)) {}
+    "#;
+    let expected = make_shape(
+        &[arg_in(0, 0), arg_in(0, 1), arg_in(0, 2)],
+        &[],
+        &[(arg_in(0, 1), arg_out(0, 1))],
+    );
+    assert_sig_and_call_shape(input, "shared_and_mut_tuple", &expected);
+}
+
+#[test]
+fn test_mut_ref_to_shared_generic_keeps_self_edge() {
+    let input = r#"
+        fn caller<X>(x: X) {
+            let mut r = &x;
+            mut_ref_to_shared_ref(&mut r);
+        }
+
+        fn mut_ref_to_shared_ref<X>(_t: &mut &X) {}
+    "#;
+    let expected = make_shape(
+        &[arg_in(0, 0), arg_in(0, 1), arg_in(0, 2)],
+        &[],
+        &[
+            (arg_in(0, 1), arg_out(0, 1)),
+            (arg_in(0, 2), arg_out(0, 1)),
+            (arg_in(0, 2), arg_out(0, 2)),
+        ],
+    );
+    assert_sig_and_call_shape(input, "mut_ref_to_shared_ref", &expected);
+}
+
+#[test]
+fn test_shared_ref_to_mut_generic_no_self_edge() {
+    let input = r#"
+        fn caller<X>(t: &&mut X) {
+            shared_ref_to_mut_ref(t);
+        }
+
+        fn shared_ref_to_mut_ref<X>(_t: &&mut X) {}
+    "#;
+    let expected = make_shape(&[arg_in(0, 0), arg_in(0, 1), arg_in(0, 2)], &[], &[]);
+    assert_sig_and_call_shape(input, "shared_ref_to_mut_ref", &expected);
+}
+
+#[test]
+fn test_owned_generic_arg_keeps_self_edge() {
+    let input = r#"
+        fn caller<X>(t: X) {
+            owned_arg(t);
+        }
+
+        fn owned_arg<X>(_t: X) {}
+    "#;
+    let expected = make_shape(&[arg_in(0, 0)], &[], &[(arg_in(0, 0), arg_out(0, 0))]);
+    assert_sig_and_call_shape(input, "owned_arg", &expected);
+}
+
+#[test]
+fn test_option_shared_generic_no_self_edge() {
+    let input = r#"
+        fn caller<X>(t: Option<&X>) {
+            option_shared_ref(t);
+        }
+
+        fn option_shared_ref<X>(_t: Option<&X>) {}
+    "#;
+    let expected = make_shape(&[arg_in(0, 0), arg_in(0, 1)], &[], &[]);
+    assert_sig_and_call_shape(input, "option_shared_ref", &expected);
+}
+
+#[test]
+fn test_option_mut_generic_keeps_self_edge() {
+    let input = r#"
+        fn caller<X>(t: Option<&mut X>) {
+            option_mut_ref(t);
+        }
+
+        fn option_mut_ref<X>(_t: Option<&mut X>) {}
+    "#;
+    let expected = make_shape(
+        &[arg_in(0, 0), arg_in(0, 1)],
+        &[],
+        &[(arg_in(0, 1), arg_out(0, 1))],
+    );
+    assert_sig_and_call_shape(input, "option_mut_ref", &expected);
+}
+
+#[test]
+fn test_option_owned_generic_keeps_self_edge() {
+    let input = r#"
+        fn caller<X>(t: Option<X>) {
+            option_owned(t);
+        }
+
+        fn option_owned<X>(_t: Option<X>) {}
+    "#;
+    let expected = make_shape(&[arg_in(0, 0)], &[], &[(arg_in(0, 0), arg_out(0, 0))]);
+    assert_sig_and_call_shape(input, "option_owned", &expected);
+}
+
+#[test]
+fn test_invariant_adt_wrapping_shared_generic_keeps_self_edge() {
+    let input = r#"
+        fn caller<X>(x: X) {
+            let mut r = &x;
+            invariant_adt_shared_ref(MutWrap(&mut r));
+        }
+
+        struct MutWrap<'a, T>(&'a mut T);
+
+        fn invariant_adt_shared_ref<'a, 'b, X>(t: MutWrap<'a, &'b X>) {
+            let _ = t.0;
+        }
+    "#;
+    let expected = make_shape(
+        &[arg_in(0, 0), arg_in(0, 1), arg_in(0, 2)],
+        &[],
+        &[
+            (arg_in(0, 1), arg_out(0, 1)),
+            (arg_in(0, 2), arg_out(0, 1)),
+            (arg_in(0, 2), arg_out(0, 2)),
+        ],
+    );
+    assert_sig_and_call_shape(input, "invariant_adt_shared_ref", &expected);
+}
+
+#[test]
+fn test_concrete_shared_ref_under_shared_ref_no_self_edge() {
+    let input = r#"
+        fn caller() {
+            let n = 0i32;
+            let r = &n;
+            shared_ref_to_shared_ref(&r);
+        }
+
+        fn shared_ref_to_shared_ref<'a>(_t: &&'a i32) {}
+    "#;
+    let expected = make_shape(&[arg_in(0, 0), arg_in(0, 1)], &[], &[]);
+    assert_sig_and_call_shape(input, "shared_ref_to_shared_ref", &expected);
+}
+
+#[test]
+fn test_concrete_mut_ref_under_shared_ref_no_self_edge() {
+    let input = r#"
+        fn caller() {
+            let mut n = 0i32;
+            let r = &mut n;
+            shared_ref_to_concrete_mut_ref(&r);
+        }
+
+        fn shared_ref_to_concrete_mut_ref<'a>(_t: &&'a mut i32) {}
+    "#;
+    let expected = make_shape(&[arg_in(0, 0), arg_in(0, 1)], &[], &[]);
+    assert_sig_and_call_shape(input, "shared_ref_to_concrete_mut_ref", &expected);
+}
+
+#[test]
+fn test_shared_generic_with_alias_no_spurious_self_edge() {
+    let input = r#"
+        fn caller<X: Trait>(t: &X, a: X::Assoc) {
+            shared_and_alias((t, a));
+        }
+
+        trait Trait {
+            type Assoc;
+        }
+
+        fn shared_and_alias<X: Trait>(_t: (&X, X::Assoc)) {}
+    "#;
+    let expected = make_shape(
+        &[arg_in(0, 0), arg_in(0, 1), arg_in(0, 2)],
+        &[],
+        &[(arg_in(0, 2), arg_out(0, 2))],
+    );
+    assert_sig_and_call_shape(input, "shared_and_alias", &expected);
+}

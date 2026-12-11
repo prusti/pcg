@@ -3,9 +3,7 @@ use std::{borrow::Cow, fmt, hash::Hash, marker::PhantomData};
 
 use derive_more::{Display, From};
 
-use super::{
-    borrow_pcg_edge::LocalNode, has_pcs_elem::LabelLifetimeProjection, visitor::extract_regions,
-};
+use super::{borrow_pcg_edge::LocalNode, has_pcs_elem::LabelLifetimeProjection};
 use crate::{
     Sealed,
     borrow_pcg::{
@@ -21,7 +19,7 @@ use crate::{
         index::{Idx, IndexVec},
         middle::{
             mir::{Const, Local, PlaceElem, interpret::Scalar},
-            ty::{self, RegionVid, TyKind, TypeSuperVisitable, TypeVisitable, TypeVisitor},
+            ty::{self, RegionVid},
         },
     },
     utils::{
@@ -610,56 +608,6 @@ impl<'tcx, Kind: RegionIdxMarker> From<LifetimeProjection<'tcx, MaybeLabelledPla
             phantom: PhantomData,
         }
     }
-}
-
-pub(crate) struct TyVarianceVisitor<'tcx> {
-    pub(crate) tcx: ty::TyCtxt<'tcx>,
-    pub(crate) target: PcgRegion<'tcx>,
-    pub(crate) found: bool,
-}
-
-impl<'tcx> TypeVisitor<ty::TyCtxt<'tcx>> for TyVarianceVisitor<'tcx> {
-    fn visit_ty(&mut self, t: ty::Ty<'tcx>) {
-        if self.found {
-            return;
-        }
-        match t.kind() {
-            TyKind::Adt(def_id, substs) => {
-                let variances = self.tcx.variances_of(def_id.did());
-                for (idx, region) in substs.regions().enumerate() {
-                    if self.target == region.into()
-                        && variances.get(idx) == Some(&ty::Variance::Invariant)
-                    {
-                        self.found = true;
-                    }
-                }
-            }
-            TyKind::RawPtr(ty, mutbl) | TyKind::Ref(_, ty, mutbl) => {
-                if mutbl.is_mut() && extract_regions(*ty).raw.contains(&self.target) {
-                    self.found = true;
-                }
-                // Otherwise, this is an immutable reference, don't check under
-                // here since nothing will be mutable
-            }
-            _ => {
-                t.super_visit_with(self);
-            }
-        }
-    }
-}
-
-pub(crate) fn region_is_invariant_in_type<'tcx>(
-    tcx: ty::TyCtxt<'tcx>,
-    region: PcgRegion<'tcx>,
-    ty: ty::Ty<'tcx>,
-) -> bool {
-    let mut visitor = TyVarianceVisitor {
-        tcx,
-        target: region,
-        found: false,
-    };
-    ty.visit_with(&mut visitor);
-    visitor.found
 }
 
 impl<'tcx, T> LifetimeProjection<'tcx, T> {

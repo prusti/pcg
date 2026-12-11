@@ -5,9 +5,12 @@ use crate::{
         borrow_pcg_expansion::PlaceExpansion,
         region_projection::{
             ExtractRegionsCtxt, Generalized, HasTy, LifetimeProjectionIdx, PcgRegion, Region,
-            TyVarianceVisitor, default_region_display_output,
+            default_region_display_output,
         },
-        visitor::{GeneralizedLifetime, extract_generalized_lifetimes, extract_regions},
+        visitor::{
+            GeneralizedLifetime, extract_generalized_lifetimes, extract_regions,
+            region_is_invariant_in_type,
+        },
     },
     error::{PcgError, PcgUnsupportedError},
     owned_pcg::RepackGuide,
@@ -22,7 +25,7 @@ use crate::{
                 BasicBlock, Body, HasLocalDecls, Local, Mutability, Place as MirPlace, PlaceElem,
                 ProjectionElem, VarDebugInfoContents,
             },
-            ty::{self, TyCtxt, TyKind, TypeVisitable},
+            ty::{self, TyCtxt, TyKind},
         },
         mir_dataflow,
         span::{Span, SpanSnippetError, def_id::LocalDefId},
@@ -427,13 +430,7 @@ pub trait HasTyCtxt<'tcx> {
     fn tcx(&self) -> TyCtxt<'tcx>;
 
     fn region_is_invariant_in_type(&self, region: PcgRegion<'tcx>, ty: ty::Ty<'tcx>) -> bool {
-        let mut visitor = TyVarianceVisitor {
-            tcx: self.tcx(),
-            target: region,
-            found: false,
-        };
-        ty.visit_with(&mut visitor);
-        visitor.found
+        region_is_invariant_in_type(self.tcx(), region, ty)
     }
 }
 
