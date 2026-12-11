@@ -302,9 +302,9 @@ pub(crate) fn has_generalized_lifetime_at(ty: ty::Ty<'_>, idx: usize) -> bool {
 fn ty_contains_lifetime<'tcx>(ty: ty::Ty<'tcx>, target: GeneralizedLifetime<'tcx>) -> bool {
     match target {
         GeneralizedLifetime::Region(region) => extract_regions(ty).raw.contains(&region),
-        GeneralizedLifetime::RegionsIn(_) => {
-            extract_generalized_lifetimes(ty, None).raw.contains(&target)
-        }
+        GeneralizedLifetime::RegionsIn(_) => extract_generalized_lifetimes(ty, None)
+            .raw
+            .contains(&target),
     }
 }
 

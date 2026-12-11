@@ -476,17 +476,17 @@ impl<'a> FromMutref<'a> for &'a mut i32 {
 
 /// Asserts that both [`SigShape::for_fn_sig`] and [`FunctionShape::for_fn_call`]
 /// for `callee_name` match `expected`.
-fn assert_sig_and_call_shape(input: &str, callee_name: &str, expected: &FunctionShape) {
-    run_pcg_on_str(input, BodySelector::FirstFunction, true, |analysis| {
+fn assert_sig_and_call_shape(input: &str, callee_name: &'static str, expected: FunctionShape) {
+    run_pcg_on_str(input, BodySelector::FirstFunction, true, move |analysis| {
         let ctxt = analysis.ctxt();
         let (call, location) = find_call(callee_name, ctxt);
         let formatter = ShapeLabelFormatter::for_fn_sig(call.fn_def_id(), ctxt.tcx());
 
         let sig_shape = SigShape::for_fn_sig(call.fn_def_id(), ctxt).unwrap();
-        assert_shape_eq_with_formatter(&sig_shape, expected, Some(&formatter));
+        assert_shape_eq_with_formatter(&sig_shape, &expected, Some(&formatter));
 
         let call_shape = FunctionShape::for_fn_call(call, location, ctxt).unwrap();
-        assert_shape_eq_with_formatter(&call_shape, expected, Some(&formatter));
+        assert_shape_eq_with_formatter(&call_shape, &expected, Some(&formatter));
     });
 }
 
@@ -506,7 +506,7 @@ fn test_shared_generic_arg_no_self_edge() {
         &[result(0)],
         &[(arg_in(1, 0), result(0))],
     );
-    assert_sig_and_call_shape(input, "reborrow_with_shared_arg", &expected);
+    assert_sig_and_call_shape(input, "reborrow_with_shared_arg", expected);
 }
 
 #[test]
@@ -525,7 +525,7 @@ fn test_shared_generic_arg_with_outlives() {
         &[result(0)],
         &[(arg_in(0, 1), result(0)), (arg_in(1, 0), result(0))],
     );
-    assert_sig_and_call_shape(input, "shared_arg_with_outlives", &expected);
+    assert_sig_and_call_shape(input, "shared_arg_with_outlives", expected);
 }
 
 #[test]
@@ -542,7 +542,7 @@ fn test_mut_generic_arg_keeps_self_edge() {
         &[],
         &[(arg_in(0, 1), arg_out(0, 1))],
     );
-    assert_sig_and_call_shape(input, "mut_arg", &expected);
+    assert_sig_and_call_shape(input, "mut_arg", expected);
 }
 
 #[test]
@@ -559,7 +559,7 @@ fn test_mixed_shared_and_mut_tuple_keeps_self_edge() {
         &[],
         &[(arg_in(0, 1), arg_out(0, 1))],
     );
-    assert_sig_and_call_shape(input, "shared_and_mut_tuple", &expected);
+    assert_sig_and_call_shape(input, "shared_and_mut_tuple", expected);
 }
 
 #[test]
@@ -581,7 +581,7 @@ fn test_mut_ref_to_shared_generic_keeps_self_edge() {
             (arg_in(0, 2), arg_out(0, 2)),
         ],
     );
-    assert_sig_and_call_shape(input, "mut_ref_to_shared_ref", &expected);
+    assert_sig_and_call_shape(input, "mut_ref_to_shared_ref", expected);
 }
 
 #[test]
@@ -594,7 +594,7 @@ fn test_shared_ref_to_mut_generic_no_self_edge() {
         fn shared_ref_to_mut_ref<X>(_t: &&mut X) {}
     "#;
     let expected = make_shape(&[arg_in(0, 0), arg_in(0, 1), arg_in(0, 2)], &[], &[]);
-    assert_sig_and_call_shape(input, "shared_ref_to_mut_ref", &expected);
+    assert_sig_and_call_shape(input, "shared_ref_to_mut_ref", expected);
 }
 
 #[test]
@@ -607,7 +607,7 @@ fn test_owned_generic_arg_keeps_self_edge() {
         fn owned_arg<X>(_t: X) {}
     "#;
     let expected = make_shape(&[arg_in(0, 0)], &[], &[(arg_in(0, 0), arg_out(0, 0))]);
-    assert_sig_and_call_shape(input, "owned_arg", &expected);
+    assert_sig_and_call_shape(input, "owned_arg", expected);
 }
 
 #[test]
@@ -620,7 +620,7 @@ fn test_option_shared_generic_no_self_edge() {
         fn option_shared_ref<X>(_t: Option<&X>) {}
     "#;
     let expected = make_shape(&[arg_in(0, 0), arg_in(0, 1)], &[], &[]);
-    assert_sig_and_call_shape(input, "option_shared_ref", &expected);
+    assert_sig_and_call_shape(input, "option_shared_ref", expected);
 }
 
 #[test]
@@ -637,7 +637,7 @@ fn test_option_mut_generic_keeps_self_edge() {
         &[],
         &[(arg_in(0, 1), arg_out(0, 1))],
     );
-    assert_sig_and_call_shape(input, "option_mut_ref", &expected);
+    assert_sig_and_call_shape(input, "option_mut_ref", expected);
 }
 
 #[test]
@@ -650,7 +650,7 @@ fn test_option_owned_generic_keeps_self_edge() {
         fn option_owned<X>(_t: Option<X>) {}
     "#;
     let expected = make_shape(&[arg_in(0, 0)], &[], &[(arg_in(0, 0), arg_out(0, 0))]);
-    assert_sig_and_call_shape(input, "option_owned", &expected);
+    assert_sig_and_call_shape(input, "option_owned", expected);
 }
 
 #[test]
@@ -676,7 +676,7 @@ fn test_invariant_adt_wrapping_shared_generic_keeps_self_edge() {
             (arg_in(0, 2), arg_out(0, 2)),
         ],
     );
-    assert_sig_and_call_shape(input, "invariant_adt_shared_ref", &expected);
+    assert_sig_and_call_shape(input, "invariant_adt_shared_ref", expected);
 }
 
 #[test]
@@ -691,7 +691,7 @@ fn test_concrete_shared_ref_under_shared_ref_no_self_edge() {
         fn shared_ref_to_shared_ref<'a>(_t: &&'a i32) {}
     "#;
     let expected = make_shape(&[arg_in(0, 0), arg_in(0, 1)], &[], &[]);
-    assert_sig_and_call_shape(input, "shared_ref_to_shared_ref", &expected);
+    assert_sig_and_call_shape(input, "shared_ref_to_shared_ref", expected);
 }
 
 #[test]
@@ -706,7 +706,7 @@ fn test_concrete_mut_ref_under_shared_ref_no_self_edge() {
         fn shared_ref_to_concrete_mut_ref<'a>(_t: &&'a mut i32) {}
     "#;
     let expected = make_shape(&[arg_in(0, 0), arg_in(0, 1)], &[], &[]);
-    assert_sig_and_call_shape(input, "shared_ref_to_concrete_mut_ref", &expected);
+    assert_sig_and_call_shape(input, "shared_ref_to_concrete_mut_ref", expected);
 }
 
 #[test]
@@ -727,5 +727,5 @@ fn test_shared_generic_with_alias_no_spurious_self_edge() {
         &[],
         &[(arg_in(0, 2), arg_out(0, 2))],
     );
-    assert_sig_and_call_shape(input, "shared_and_alias", &expected);
+    assert_sig_and_call_shape(input, "shared_and_alias", expected);
 }
