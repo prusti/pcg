@@ -27,6 +27,7 @@ use crate::{
             ActionApplier, HasSnapshotLocation, ObtainType, PlaceObtainer, RenderDebugGraph,
             expand::PlaceExpander,
         },
+        owned_state::OwnedPcg,
         place_capabilities::{PlaceCapabilities, PlaceCapabilitiesInterface},
     },
     pcg_validity_assert,
@@ -340,6 +341,7 @@ impl<'tcx> BorrowsGraph<'tcx> {
         &self,
         node: Place<'tcx>,
         loop_head_block: mir::BasicBlock,
+        owned: &OwnedPcg<'tcx>,
         ctxt: CompilerCtxt<'_, 'tcx>,
     ) -> HashSet<PcgNode<'tcx>> {
         let mut result = HashSet::default();
@@ -374,7 +376,9 @@ impl<'tcx> BorrowsGraph<'tcx> {
                 for blocked_by in edge.blocked_nodes(ctxt) {
                     match blocked_by.try_to_local_node(ctxt) {
                         Some(local_node) => {
-                            if local_node.related_current_place().is_some() {
+                            if let Some(place) = local_node.related_current_place()
+                                && (owned.contains_place(place, ctxt) || self.contains(place, ctxt))
+                            {
                                 result.insert(local_node.into());
                             } else {
                                 queue.push(local_node);
@@ -796,7 +800,7 @@ fn add_rp_block_edges<'mir, 'tcx, Ctxt: HasBorrowCheckerCtxt<'mir, 'tcx> + HasSe
             let mut_rps = flow_rps
                 .iter()
                 .filter_map(|rp| {
-                    if rp.is_invariant_in_type(ctxt)
+                    if rp.possibly_nested_under_mut(ctxt)
                         && ctxt.bc().outlives_generalized(
                             rp.region(ctxt),
                             blocked_rp.region(ctxt),

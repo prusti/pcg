@@ -2,7 +2,6 @@ use derive_more::From;
 use std::{collections::HashMap, hash::Hash};
 
 use crate::{
-    borrow_pcg::region_projection::region_is_invariant_in_type,
     rustc_interface::{
         index::IndexVec,
         middle::ty::{self, TypeSuperVisitable, TypeVisitable, TypeVisitor},
@@ -31,8 +30,9 @@ pub trait LifetimeKind<'tcx>: Sized + Copy + PartialEq + Eq + std::fmt::Debug + 
 }
 
 pub(crate) trait LifetimeDataCtxt<'tcx, Kind: LifetimeKind<'tcx>> {
-    /// Whether this lifetime appears in an invariant (mutable) position in `ty`.
-    fn is_invariant_in_type(&self, kind: Kind, ty: ty::Ty<'tcx>) -> bool;
+    /// Conservatively reports whether `kind` is nested under mutable access in
+    /// `ty` (without an enclosing shared reference).
+    fn possibly_nested_under_mut(&self, kind: Kind, ty: ty::Ty<'tcx>) -> bool;
 }
 
 impl<'tcx> LifetimeKind<'tcx> for PcgRegion<'tcx> {
@@ -40,8 +40,8 @@ impl<'tcx> LifetimeKind<'tcx> for PcgRegion<'tcx> {
 }
 
 impl<'tcx, Ctxt: Copy + HasTyCtxt<'tcx>> LifetimeDataCtxt<'tcx, PcgRegion<'tcx>> for Ctxt {
-    fn is_invariant_in_type(&self, kind: PcgRegion<'tcx>, ty: ty::Ty<'tcx>) -> bool {
-        region_is_invariant_in_type(self.tcx(), kind, ty)
+    fn possibly_nested_under_mut(&self, kind: PcgRegion<'tcx>, ty: ty::Ty<'tcx>) -> bool {
+        generalized_lifetime_possibly_nested_under_mut(self.tcx(), kind.into(), ty)
     }
 }
 
@@ -58,13 +58,29 @@ impl<'tcx> From<ty::Region<'tcx>> for GeneralizedLifetime<'tcx> {
 impl<'tcx, Ctxt: Copy + HasTyCtxt<'tcx>> LifetimeDataCtxt<'tcx, GeneralizedLifetime<'tcx>>
     for Ctxt
 {
-    fn is_invariant_in_type(&self, kind: GeneralizedLifetime<'tcx>, ty: ty::Ty<'tcx>) -> bool {
-        match kind {
-            GeneralizedLifetime::Region(region) => self.is_invariant_in_type(region, ty),
-            // A type parameter `T` that appears in the type is always
-            // considered invariant — any borrows hidden inside could be
-            // affected by the function.
-            GeneralizedLifetime::RegionsIn(_param_ty) => true,
+    fn possibly_nested_under_mut(&self, kind: GeneralizedLifetime<'tcx>, ty: ty::Ty<'tcx>) -> bool {
+        generalized_lifetime_possibly_nested_under_mut(self.tcx(), kind, ty)
+    }
+}
+
+fn super_visit_borrowed_data_ty<'tcx, V: TypeVisitor<ty::TyCtxt<'tcx>, Result = ()>>(
+    visitor: &mut V,
+    ty: ty::Ty<'tcx>,
+) {
+    match ty.kind() {
+        ty::TyKind::Dynamic(_, region, ..) => {
+            // TODO: predicates?
+            visitor.visit_region(*region);
+        }
+        // TODO: Justify why function pointers are ignored
+        ty::TyKind::FnPtr(_, _) => {}
+        ty::TyKind::Closure(_, args) => {
+            for upvar_ty in args.as_closure().upvar_tys() {
+                visitor.visit_ty(upvar_ty);
+            }
+        }
+        _ => {
+            ty.super_visit_with(visitor);
         }
     }
 }
@@ -75,24 +91,7 @@ struct LifetimeExtractor<'tcx> {
 
 impl<'tcx> TypeVisitor<ty::TyCtxt<'tcx>> for LifetimeExtractor<'tcx> {
     fn visit_ty(&mut self, ty: ty::Ty<'tcx>) {
-        match ty.kind() {
-            ty::TyKind::Dynamic(_, region, ..) => {
-                // TODO: predicates?
-                self.visit_region(*region);
-            }
-            //  TODO: Justify why function pointers are ignored
-            ty::TyKind::FnPtr(_, _) => {}
-            ty::TyKind::Closure(_, args) => {
-                let closure_args = args.as_closure();
-                let upvar_tys = closure_args.upvar_tys();
-                for ty in upvar_tys {
-                    self.visit_ty(ty);
-                }
-            }
-            _ => {
-                ty.super_visit_with(self);
-            }
-        }
+        super_visit_borrowed_data_ty(self, ty);
     }
     fn visit_region(&mut self, rr: ty::Region<'tcx>) {
         if !self.lifetimes.contains(&rr) {
@@ -243,30 +242,11 @@ impl<'tcx> TypeVisitor<ty::TyCtxt<'tcx>> for GeneralizedLifetimeExtractor<'_, 't
         if self.is_full() {
             return;
         }
-        match ty.kind() {
-            ty::TyKind::Param(param_ty) => {
-                let opaque = OpaqueTy::Param(*param_ty);
-                self.push_if_absent(GeneralizedLifetime::RegionsIn(opaque));
-                self.push_trait_bound_regions_for(opaque);
-            }
-            ty::TyKind::Alias(..) => {
-                let opaque = OpaqueTy::Alias(ty);
-                self.push_if_absent(GeneralizedLifetime::RegionsIn(opaque));
-                self.push_trait_bound_regions_for(opaque);
-            }
-            ty::TyKind::Dynamic(_, region, ..) => {
-                self.visit_region(*region);
-            }
-            ty::TyKind::FnPtr(_, _) => {}
-            ty::TyKind::Closure(_, args) => {
-                let closure_args = args.as_closure();
-                for ty in closure_args.upvar_tys() {
-                    self.visit_ty(ty);
-                }
-            }
-            _ => {
-                ty.super_visit_with(self);
-            }
+        if let Ok(opaque) = OpaqueTy::try_from(ty) {
+            self.push_if_absent(GeneralizedLifetime::RegionsIn(opaque));
+            self.push_trait_bound_regions_for(opaque);
+        } else {
+            super_visit_borrowed_data_ty(self, ty);
         }
     }
     fn visit_region(&mut self, rr: ty::Region<'tcx>) {
@@ -304,4 +284,95 @@ pub(crate) fn has_generalized_lifetime_at(ty: ty::Ty<'_>, idx: usize) -> bool {
     };
     ty.visit_with(&mut visitor);
     visitor.lifetimes.len() > idx
+}
+
+fn ty_contains_lifetime<'tcx>(ty: ty::Ty<'tcx>, target: GeneralizedLifetime<'tcx>) -> bool {
+    match target {
+        GeneralizedLifetime::Region(region) => extract_regions(ty).raw.contains(&region),
+        GeneralizedLifetime::RegionsIn(_) => extract_generalized_lifetimes(ty, None)
+            .raw
+            .contains(&target),
+    }
+}
+
+struct NestedUnderMutVisitor<'tcx> {
+    tcx: ty::TyCtxt<'tcx>,
+    target: GeneralizedLifetime<'tcx>,
+    found: bool,
+}
+
+impl<'tcx> TypeVisitor<ty::TyCtxt<'tcx>> for NestedUnderMutVisitor<'tcx> {
+    fn visit_ty(&mut self, t: ty::Ty<'tcx>) {
+        if self.found {
+            return;
+        }
+        match t.kind() {
+            ty::TyKind::Param(param_ty) => {
+                if self.target == GeneralizedLifetime::RegionsIn(OpaqueTy::Param(*param_ty)) {
+                    self.found = true;
+                }
+            }
+            ty::TyKind::Alias(..) => {
+                if self.target == GeneralizedLifetime::RegionsIn(OpaqueTy::Alias(t)) {
+                    self.found = true;
+                } else if matches!(self.target, GeneralizedLifetime::Region(_)) {
+                    // Only recurse into alias args for concrete regions, so
+                    // e.g. `(&X, <X as Trait>::Assoc)` does not mark
+                    // `RegionsIn(X)` via the alias's self type.
+                    t.super_visit_with(self);
+                }
+            }
+            ty::TyKind::Adt(def_id, substs) => {
+                let variances = self.tcx.variances_of(def_id.did());
+                for (arg, &variance) in substs.iter().zip(variances.iter()) {
+                    match variance {
+                        ty::Variance::Invariant => {
+                            if arg.as_region().is_some_and(|region| {
+                                self.target == GeneralizedLifetime::Region(region.into())
+                            }) || arg
+                                .as_type()
+                                .is_some_and(|arg_ty| ty_contains_lifetime(arg_ty, self.target))
+                            {
+                                self.found = true;
+                                return;
+                            }
+                        }
+                        ty::Variance::Covariant => {
+                            if let Some(arg_ty) = arg.as_type() {
+                                self.visit_ty(arg_ty);
+                                if self.found {
+                                    return;
+                                }
+                            }
+                        }
+                        ty::Variance::Contravariant | ty::Variance::Bivariant => {}
+                    }
+                }
+            }
+            ty::TyKind::RawPtr(ty, mutbl) | ty::TyKind::Ref(_, ty, mutbl) => {
+                if mutbl.is_mut() && ty_contains_lifetime(*ty, self.target) {
+                    self.found = true;
+                }
+                // Shared references and const raw pointers cannot mutate what
+                // lies behind them, so do not recurse into `ty`.
+            }
+            _ => {
+                super_visit_borrowed_data_ty(self, t);
+            }
+        }
+    }
+}
+
+fn generalized_lifetime_possibly_nested_under_mut<'tcx>(
+    tcx: ty::TyCtxt<'tcx>,
+    lifetime: GeneralizedLifetime<'tcx>,
+    ty: ty::Ty<'tcx>,
+) -> bool {
+    let mut visitor = NestedUnderMutVisitor {
+        tcx,
+        target: lifetime,
+        found: false,
+    };
+    ty.visit_with(&mut visitor);
+    visitor.found
 }

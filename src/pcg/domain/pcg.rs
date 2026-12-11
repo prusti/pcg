@@ -315,7 +315,7 @@ impl<'a, 'tcx: 'a> Pcg<'a, 'tcx> {
 
         match place.as_owned_place(ctxt) {
             Some(owned) => self.owned.leaf_places(ctxt).contains(&owned),
-            None => true,
+            None => self.borrow.graph().contains(place, ctxt.bc_ctxt()),
         }
     }
 
