@@ -30,9 +30,9 @@ pub trait LifetimeKind<'tcx>: Sized + Copy + PartialEq + Eq + std::fmt::Debug + 
 }
 
 pub(crate) trait LifetimeDataCtxt<'tcx, Kind: LifetimeKind<'tcx>> {
-    /// Whether `kind` may appear nested under mutable access in `ty` (without
-    /// an enclosing shared reference).
-    fn may_be_nested_under_mut(&self, kind: Kind, ty: ty::Ty<'tcx>) -> bool;
+    /// Conservatively reports whether `kind` is nested under mutable access in
+    /// `ty` (without an enclosing shared reference).
+    fn possibly_nested_under_mut(&self, kind: Kind, ty: ty::Ty<'tcx>) -> bool;
 }
 
 impl<'tcx> LifetimeKind<'tcx> for PcgRegion<'tcx> {
@@ -40,8 +40,8 @@ impl<'tcx> LifetimeKind<'tcx> for PcgRegion<'tcx> {
 }
 
 impl<'tcx, Ctxt: Copy + HasTyCtxt<'tcx>> LifetimeDataCtxt<'tcx, PcgRegion<'tcx>> for Ctxt {
-    fn may_be_nested_under_mut(&self, kind: PcgRegion<'tcx>, ty: ty::Ty<'tcx>) -> bool {
-        generalized_lifetime_may_be_nested_under_mut(self.tcx(), kind.into(), ty)
+    fn possibly_nested_under_mut(&self, kind: PcgRegion<'tcx>, ty: ty::Ty<'tcx>) -> bool {
+        generalized_lifetime_possibly_nested_under_mut(self.tcx(), kind.into(), ty)
     }
 }
 
@@ -58,8 +58,8 @@ impl<'tcx> From<ty::Region<'tcx>> for GeneralizedLifetime<'tcx> {
 impl<'tcx, Ctxt: Copy + HasTyCtxt<'tcx>> LifetimeDataCtxt<'tcx, GeneralizedLifetime<'tcx>>
     for Ctxt
 {
-    fn may_be_nested_under_mut(&self, kind: GeneralizedLifetime<'tcx>, ty: ty::Ty<'tcx>) -> bool {
-        generalized_lifetime_may_be_nested_under_mut(self.tcx(), kind, ty)
+    fn possibly_nested_under_mut(&self, kind: GeneralizedLifetime<'tcx>, ty: ty::Ty<'tcx>) -> bool {
+        generalized_lifetime_possibly_nested_under_mut(self.tcx(), kind, ty)
     }
 }
 
@@ -363,7 +363,7 @@ impl<'tcx> TypeVisitor<ty::TyCtxt<'tcx>> for NestedUnderMutVisitor<'tcx> {
     }
 }
 
-fn generalized_lifetime_may_be_nested_under_mut<'tcx>(
+fn generalized_lifetime_possibly_nested_under_mut<'tcx>(
     tcx: ty::TyCtxt<'tcx>,
     lifetime: GeneralizedLifetime<'tcx>,
     ty: ty::Ty<'tcx>,
