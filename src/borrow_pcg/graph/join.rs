@@ -410,7 +410,7 @@ impl<'tcx> BorrowsGraph<'tcx> {
         let ancestors_of_live_places: Vec<_> = live_loop_places
             .iter()
             .map(|p| {
-                let roots = self.get_borrow_roots(p.place, loop_head, ctxt.ctxt);
+                let roots = self.get_borrow_roots(p.place, loop_head, args.owned, ctxt.ctxt);
                 (p, roots)
             })
             .collect();
