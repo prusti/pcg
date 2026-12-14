@@ -100,7 +100,7 @@ fn retain_field_permission_until_parent_collapses() {
         let final_state = &statements.last().unwrap().states[EvalStmtPhase::PostMain];
         assert_eq!(
             final_state.place_capability(iter, ctxt),
-            Some(CapabilityKind::Write)
+            Some(CapabilityKind::ShallowExclusive)
         );
         for place in [head, list, wrapper] {
             assert_eq!(final_state.place_capability(place, ctxt), None);

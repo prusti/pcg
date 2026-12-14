@@ -7,7 +7,7 @@ use pcg::{
         state::BorrowsState,
         unblock_graph::{BorrowPcgUnblockAction, UnblockGraph},
     },
-    pcg::EvalStmtPhase,
+    pcg::{CapabilityKind, EvalStmtPhase},
     results::PcgBasicBlock,
     rustc_interface::middle::mir::START_BLOCK,
     utils::{HasPlace, Place, maybe_old::MaybeLabelledPlace},
@@ -93,8 +93,8 @@ fn nested_mutable_borrows_end_child_first() {
             [(d, c), (c, b), (b, a)].map(|(r, p)| (r.into(), p.into()))
         );
 
-        // Even the first reference released waits until the whole chain
-        // has been removed before its capability drops to Write.
+        // Even the first reference released keeps its capability until
+        // the whole chain has been removed.
         let mut parent_removed = false;
         let mut child_weakenings = 0;
         for stmt in &block.statements {
@@ -109,6 +109,7 @@ fn nested_mutable_borrows_end_child_first() {
                         }
                         BorrowPcgActionKind::Weaken(weaken) if weaken.place() == d => {
                             assert!(parent_removed);
+                            assert_eq!(weaken.to_cap(), Some(CapabilityKind::ShallowExclusive));
                             child_weakenings += 1;
                         }
                         _ => {}

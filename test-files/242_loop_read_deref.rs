@@ -8,9 +8,8 @@ fn f(x: &mut &i32) {
     // ~PCG: bb2[2] pre_main: Remote(_1)↓'outer -> x↓'outer loop bb1
     // PCG: bb2[2] pre_main: Remote(_1)↓'outer -> x↓'outer
     // PCG: bb2[2] pre_main: {x↓'inner} -> {*x before bb2[2]:PreOperands↓'inner}
-    // Once the borrow held by `_r` is dead, `_r` retains only W.
-    // PCG: bb2[3] pre_operands: Weaken _r from E to W
-    // PCG: bb2[3] pre_operands: _r: W
+    // PCG: bb2[3] pre_operands: Weaken _r from E to e
+    // PCG: bb2[3] pre_operands: _r: e
     loop {
         let _r = *x;
     }

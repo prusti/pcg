@@ -363,19 +363,19 @@ impl<'state, 'a: 'state, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx>>
         Ok(())
     }
 
-    /// After removing the whole group of edges, weaken each place with a dead
-    /// lifetime projection to [`CapabilityKind::Write`] if no remaining edge
-    /// needs the stronger capability. Decide once using the final state
-    /// because later removals can consume or restore capabilities.
+    /// After removing the whole group of edges, weaken owned places with
+    /// dead lifetime projections. Decide once using the final state because
+    /// later removals can consume or restore capabilities.
     ///
     /// For example, `let r = &mut x;` creates a borrow edge `x -> r↓'a`.
     /// Once `r↓'a` is dead, removing this edge restores access to `x`.
-    /// If no other edge needs `Exclusive` on `r`, weaken it to `Write`.
-    /// This permits overwriting `r` but prevents reading the expired reference.
+    /// While `r -> *r` remains in the graph, the owned reference `r` already
+    /// has `ShallowExclusive` (`e`). If collapsing the dereference restores
+    /// `Exclusive` (`E`) on `r`, the final pass weakens it from `E` to `e`.
     ///
-    /// For an owned struct `p`, after `p.f = &mut x` the same rule can
-    /// weaken `p.f` to `Write`. Overwriting `p` can then weaken the remaining
-    /// fields and collapse `p` at `Write`.
+    /// For an owned struct `p` with a reference field `p.f`, a dead projection
+    /// on `p.f` targets `e`. A dead projection on the aggregate `p` targets
+    /// `Write` (`W`) because the struct itself has a non-reference type.
     ///
     /// For `iter: &mut Iter<T>`, suppose a borrow of `(*iter).1` keeps
     /// `*iter` expanded. Even if `(*iter).0↓RegionsIn(T)` is dead, the caller
@@ -420,14 +420,19 @@ impl<'state, 'a: 'state, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx>>
         &mut self,
         place: Place<'tcx>,
     ) -> Result<(), PcgError> {
+        let target = if place.is_ref(self.ctxt) {
+            CapabilityKind::ShallowExclusive
+        } else {
+            CapabilityKind::Write
+        };
         if let Some(existing_cap) = self.pcg.capability_of(place, self.ctxt)
-            && existing_cap > CapabilityKind::Write
+            && existing_cap > target
         {
             self.record_and_apply_action(
                 BorrowPcgAction::weaken(
                     place,
                     existing_cap,
-                    Some(CapabilityKind::Write),
+                    Some(target),
                     "lifetime projection is dead",
                 )
                 .into(),
@@ -439,18 +444,8 @@ impl<'state, 'a: 'state, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx>>
     /// A mutable borrow must return an initialized referent. Preserve
     /// `Exclusive` on borrowed places, including nested fields that must
     /// fold back into the referent, even when their lifetime projections die.
-    ///
-    /// An owned reference `x` can still hold `ShallowExclusive` while
-    /// dereferenced. Preserve it until the edge `x -> *x` collapses.
     fn must_defer_weakening(&self, place: Place<'tcx>) -> bool {
         place.as_borrowed_place(self.ctxt).is_some()
-            || self.pcg.borrow.graph().edges().any(|edge| {
-                matches!(
-                    edge.kind(),
-                    BorrowPcgEdgeKind::Deref(deref)
-                        if deref.blocked_place.as_current_place() == Some(place)
-                )
-            })
     }
 
     /// As an optimization, for expansions of the form {y, y|'y at l} -> *y,
