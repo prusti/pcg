@@ -401,9 +401,14 @@ impl<'state, 'a: 'state, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx>>
     /// If no other edge needs `Exclusive` on `r`, weaken it to `Write` so
     /// that `r` can be overwritten but the expired reference cannot be read.
     ///
-    /// If a flow into `p.f↓'a` is removed while `p -> {p.f, p.g}` is still
-    /// expanded, keep `Exclusive` on `p.f`. Folding `p` consumes that capability
-    /// along with the one on `p.g` to restore `Exclusive` on `p`.
+    /// For an owned struct `p`, after `p.f = &mut x` the same rule can
+    /// weaken `p.f` to `Write`. Overwriting `p` can then weaken the remaining
+    /// fields and collapse `p` at `Write`.
+    ///
+    /// For `iter: &mut Iter<T>`, suppose a borrow of `(*iter).1` keeps
+    /// `*iter` expanded. Removing a flow into a dead projection of `(*iter).0`
+    /// must preserve `Exclusive` on that field. Once the sibling borrow ends,
+    /// the borrow PCG folds both fields to restore `Exclusive` on `*iter`.
     ///
     /// [`Self::finish_weakening_places_with_dead_lifetime_projections`]
     /// revisits any places that still have to retain their capabilities.
