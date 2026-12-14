@@ -39,7 +39,7 @@ use crate::{
 use itertools::Itertools;
 use std::cmp::Ordering;
 
-use crate::utils::{Place, SnapshotLocation};
+use crate::utils::{OwnedPlace, Place, SnapshotLocation};
 
 use super::{PcgError, PcgVisitor};
 impl<'a, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx>> PcgVisitor<'_, 'a, 'tcx, Ctxt> {
@@ -321,15 +321,13 @@ impl<'state, 'a: 'state, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx>>
             BorrowPcgAction::remove_edge(edge.clone(), context.to_owned()).into(),
         )?;
 
-        // Before restoring the base, a mutable expansion leaves it with no
-        // capability or with Write for a mutable reference.
+        // A mutable place expansion leaves its base without a capability.
+        // Reference dereferences have separate edges.
         let mutable_expansion = if let BorrowPcgEdgeKind::BorrowPcgExpansion(expansion) =
             edge.kind()
             && let Some(place) = expansion.base().as_current_place()
-            && matches!(
-                self.pcg.capability_of(place, self.ctxt),
-                Some(CapabilityKind::Write) | None
-            ) {
+            && self.pcg.capability_of(place, self.ctxt).is_none()
+        {
             Some(expansion)
         } else {
             None
@@ -390,11 +388,14 @@ impl<'state, 'a: 'state, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx>>
         let location = self.location();
         let places = removed_edges
             .iter()
-            // Dereferences and expansions do not leave a lifetime projection dead.
+            // Folding a lifetime projection can leave an initialized sibling
+            // awaiting drop, e.g. pair.1 after moving pair.0.
             .filter(|edge| {
                 !matches!(
                     edge.kind(),
-                    BorrowPcgEdgeKind::Deref(_) | BorrowPcgEdgeKind::BorrowPcgExpansion(_)
+                    BorrowPcgEdgeKind::BorrowPcgExpansion(BorrowPcgExpansion::LifetimeProjection(
+                        _
+                    ))
                 )
             })
             .flat_map(|edge| edge.blocked_by_nodes(ctxt))
@@ -402,24 +403,25 @@ impl<'state, 'a: 'state, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx>>
                 let PcgNode::LifetimeProjection(rp) = node else {
                     return None;
                 };
-                let place = rp.base().as_current_place()?;
+                // Borrowed fields need Exclusive to fold back into an
+                // initialized referent when the mutable borrow ends.
+                let place = rp.base().as_current_place()?.as_owned_place(ctxt)?;
                 ctxt.borrow_checker()
                     .is_dead(node.into(), location)
                     .then_some(place)
             })
             .unique();
         for place in places {
-            if !self.must_defer_weakening(place) {
-                self.weaken_place_with_dead_lifetime_projection(place)?;
-            }
+            self.weaken_place_with_dead_lifetime_projection(place)?;
         }
         Ok(())
     }
 
     fn weaken_place_with_dead_lifetime_projection(
         &mut self,
-        place: Place<'tcx>,
+        place: OwnedPlace<'tcx>,
     ) -> Result<(), PcgError> {
+        let place = place.place();
         let target = if place.is_ref(self.ctxt) {
             CapabilityKind::ShallowExclusive
         } else {
@@ -439,13 +441,6 @@ impl<'state, 'a: 'state, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx>>
             )?;
         }
         Ok(())
-    }
-
-    /// A mutable borrow must return an initialized referent. Preserve
-    /// `Exclusive` on borrowed places, including nested fields that must
-    /// fold back into the referent, even when their lifetime projections die.
-    fn must_defer_weakening(&self, place: Place<'tcx>) -> bool {
-        place.as_borrowed_place(self.ctxt).is_some()
     }
 
     /// As an optimization, for expansions of the form {y, y|'y at l} -> *y,
