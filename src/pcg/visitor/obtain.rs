@@ -36,6 +36,7 @@ use crate::{
         data_structures::HashSet, display::DisplayWithCompilerCtxt, maybe_old::MaybeLabelledPlace,
     },
 };
+use itertools::Itertools;
 use std::cmp::Ordering;
 
 use crate::utils::{Place, SnapshotLocation};
@@ -320,86 +321,57 @@ impl<'state, 'a: 'state, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx>>
             BorrowPcgAction::remove_edge(edge.clone(), context.to_owned()).into(),
         )?;
 
-        // This is true iff the expansion is for a place (not a region projection), and changes
-        // could have been made to the root place via the expansion
-        // We check that the base is place and either:
-        // - The base has no capability, meaning it was previously expanded mutably
-        // - The base has write capability, it is a mutable ref
-        let is_mutable_place_expansion = if let BorrowPcgEdgeKind::BorrowPcgExpansion(expansion) =
+        // Before restoring the base, a mutable expansion leaves it with no
+        // capability or with Write for a mutable reference.
+        let mutable_expansion = if let BorrowPcgEdgeKind::BorrowPcgExpansion(expansion) =
             edge.kind()
             && let Some(place) = expansion.base().as_current_place()
-        {
-            matches!(
+            && matches!(
                 self.pcg.capability_of(place, self.ctxt),
                 Some(CapabilityKind::Write) | None
-            )
+            ) {
+            Some(expansion)
         } else {
-            false
+            None
         };
 
         self.update_unblocked_node_capabilities_and_remove_placeholder_projections(&edge.value)?;
 
-        match &edge.value {
-            BorrowPcgEdgeKind::Deref(deref) => {
-                self.unlabel_blocked_region_projections_if_applicable(deref, context)?;
-                if deref.deref_place.is_current() {
-                    self.apply_action(
-                        BorrowPcgAction::label_place_and_update_related_capabilities(
-                            deref.deref_place.place(),
-                            self.prev_snapshot_location(),
-                            LabelPlaceReason::Collapse,
-                        )
-                        .into(),
-                    )?;
-                }
-            }
-            BorrowPcgEdgeKind::BorrowPcgExpansion(expansion) => {
-                if is_mutable_place_expansion {
-                    // If the expansion contained region projections, we need to
-                    // label them, they will flow into the now unblocked
-                    // projection (i.e. the one obtained by removing the
-                    // placeholder label)
-
-                    // For example, if we a are packing *s.i into *s at l
-                    // we need to label *s.i|'s to  *s|'s at l
-                    // because we will remove the label from *s|'s at l'
-                    // to become *s|'s. Otherwise we'd have both *s|'s and *s.i|'s
-                    for exp_node in expansion.expansion() {
-                        if let PcgNode::Place(place) = exp_node {
-                            for rp in place.lifetime_projections(self.ctxt) {
-                                tracing::debug!(
-                                    "labeling region projection: {}",
-                                    rp.display_string(self.ctxt)
-                                );
-                                self.record_and_apply_action(
-                                    BorrowPcgAction::label_lifetime_projection(
-                                        LabelNodePredicate::equals_lifetime_projection(rp),
-                                        Some(self.prev_snapshot_location().into()),
-                                        format!(
-                                            "{}: {}",
-                                            context, "Label region projections of expansion"
-                                        ),
-                                    )
-                                    .into(),
-                                )?;
-                            }
-                        }
+        if let Some(expansion) = mutable_expansion {
+            // When folding (*s).i into *s, the field's lifetime projection
+            // flows into the newly unblocked projection of *s. Label the
+            // field projection to keep only the parent's projection current.
+            for exp_node in expansion.expansion() {
+                if let PcgNode::Place(place) = exp_node {
+                    for rp in place.lifetime_projections(self.ctxt) {
+                        tracing::debug!(
+                            "labeling region projection: {}",
+                            rp.display_string(self.ctxt)
+                        );
+                        self.record_and_apply_action(
+                            BorrowPcgAction::label_lifetime_projection(
+                                LabelNodePredicate::equals_lifetime_projection(rp),
+                                Some(self.prev_snapshot_location().into()),
+                                format!("{}: {}", context, "Label region projections of expansion"),
+                            )
+                            .into(),
+                        )?;
                     }
                 }
             }
-            _ => self.weaken_places_with_dead_lifetime_projections(&edge.value)?,
         }
         Ok(())
     }
 
-    /// When an edge into a dead lifetime projection is removed, weaken its
-    /// place to [`CapabilityKind::Write`] if no remaining edge needs the
-    /// stronger capability.
+    /// After removing the whole group of edges, weaken each place with a dead
+    /// lifetime projection to [`CapabilityKind::Write`] if no remaining edge
+    /// needs the stronger capability. Decide once using the final state
+    /// because later removals can consume or restore capabilities.
     ///
     /// For example, `let r = &mut x;` creates a borrow edge `x -> r↓'a`.
     /// Once `r↓'a` is dead, removing this edge restores access to `x`.
-    /// If no other edge needs `Exclusive` on `r`, weaken it to `Write` so
-    /// that `r` can be overwritten but the expired reference cannot be read.
+    /// If no other edge needs `Exclusive` on `r`, weaken it to `Write`.
+    /// This permits overwriting `r` but prevents reading the expired reference.
     ///
     /// For an owned struct `p`, after `p.f = &mut x` the same rule can
     /// weaken `p.f` to `Write`. Overwriting `p` can then weaken the remaining
@@ -410,59 +382,38 @@ impl<'state, 'a: 'state, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx>>
     /// can still read the updated `Iter<T>` after the call. Keep `Exclusive`
     /// on `(*iter).0` until the sibling borrow ends. Folding both fields
     /// then restores `Exclusive` on `*iter`.
-    ///
-    /// [`Self::finish_weakening_places_with_dead_lifetime_projections`]
-    /// revisits any places that still have to retain their capabilities.
-    fn weaken_places_with_dead_lifetime_projections(
+    pub(crate) fn weaken_places_with_dead_lifetime_projections(
         &mut self,
-        edge: &BorrowPcgEdgeKind<'tcx>,
+        removed_edges: &[BorrowPcgEdge<'tcx>],
     ) -> Result<(), PcgError> {
-        for place in self.places_with_dead_lifetime_projections(edge) {
+        let ctxt = self.ctxt.bc_ctxt();
+        let location = self.location();
+        let places = removed_edges
+            .iter()
+            // Dereferences and expansions do not leave a lifetime projection dead.
+            .filter(|edge| {
+                !matches!(
+                    edge.kind(),
+                    BorrowPcgEdgeKind::Deref(_) | BorrowPcgEdgeKind::BorrowPcgExpansion(_)
+                )
+            })
+            .flat_map(|edge| edge.blocked_by_nodes(ctxt))
+            .filter_map(|node| {
+                let PcgNode::LifetimeProjection(rp) = node else {
+                    return None;
+                };
+                let place = rp.base().as_current_place()?;
+                ctxt.borrow_checker()
+                    .is_dead(node.into(), location)
+                    .then_some(place)
+            })
+            .unique();
+        for place in places {
             if !self.must_defer_weakening(place) {
                 self.weaken_place_with_dead_lifetime_projection(place)?;
             }
         }
         Ok(())
-    }
-
-    /// Reconsider deferred weakening after removing the whole group of edges.
-    pub(crate) fn finish_weakening_places_with_dead_lifetime_projections(
-        &mut self,
-        removed_edges: &[BorrowPcgEdge<'tcx>],
-    ) -> Result<(), PcgError> {
-        for edge in removed_edges {
-            self.weaken_places_with_dead_lifetime_projections(edge.kind())?;
-        }
-        Ok(())
-    }
-
-    /// The current places whose lifetime projections `edge` is blocked by and
-    /// are dead. Dereferences and expansions do not leave a place's lifetime
-    /// projection dead.
-    fn places_with_dead_lifetime_projections(
-        &self,
-        edge: &BorrowPcgEdgeKind<'tcx>,
-    ) -> HashSet<Place<'tcx>> {
-        if matches!(
-            edge,
-            BorrowPcgEdgeKind::Deref(_) | BorrowPcgEdgeKind::BorrowPcgExpansion(_)
-        ) {
-            return HashSet::default();
-        }
-        edge.blocked_by_nodes(self.ctxt.bc_ctxt())
-            .filter_map(|node| {
-                let PcgNode::LifetimeProjection(rp) = node else {
-                    return None;
-                };
-                let MaybeLabelledPlace::Current(place) = rp.base() else {
-                    return None;
-                };
-                self.ctxt
-                    .bc()
-                    .is_dead(node.into(), self.location())
-                    .then_some(place)
-            })
-            .collect()
     }
 
     fn weaken_place_with_dead_lifetime_projection(

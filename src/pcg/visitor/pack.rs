@@ -88,7 +88,7 @@ impl<'pcg, 'a: 'pcg, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx> + DebugCtxt>
             // So each removal is identified in the graph the previous one left.
             let Some(action) = self.identify_leaf_edges_to_remove(for_place) else {
                 self.merge_settled_snapshots()?;
-                break self.finish_weakening_places_with_dead_lifetime_projections(&removed_edges);
+                break self.weaken_places_with_dead_lifetime_projections(&removed_edges);
             };
             match action {
                 RemovalAction::RemoveDerefEdgesTo(place, edges, reason) => {

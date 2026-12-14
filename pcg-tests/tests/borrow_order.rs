@@ -2,6 +2,7 @@
 
 use pcg::{
     borrow_pcg::{
+        action::BorrowPcgActionKind,
         edge::kind::BorrowPcgEdgeKind,
         state::BorrowsState,
         unblock_graph::{BorrowPcgUnblockAction, UnblockGraph},
@@ -91,6 +92,31 @@ fn nested_mutable_borrows_end_child_first() {
             removed,
             [(d, c), (c, b), (b, a)].map(|(r, p)| (r.into(), p.into()))
         );
+
+        // Even the first reference released waits until the whole chain
+        // has been removed before its capability drops to Write.
+        let mut parent_removed = false;
+        let mut child_weakenings = 0;
+        for stmt in &block.statements {
+            for phase in EvalStmtPhase::phases() {
+                for action in stmt.actions(phase).borrow_pcg_actions().actions() {
+                    match action.kind() {
+                        BorrowPcgActionKind::RemoveEdge(edge)
+                            if matches!(edge.kind(), BorrowPcgEdgeKind::Borrow(borrow)
+                                if borrow.assigned_ref().as_current_place() == Some(b)) =>
+                        {
+                            parent_removed = true;
+                        }
+                        BorrowPcgActionKind::Weaken(weaken) if weaken.place() == d => {
+                            assert!(parent_removed);
+                            child_weakenings += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert_eq!(child_weakenings, 1);
     });
 }
 
