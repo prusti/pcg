@@ -408,8 +408,8 @@ impl<'state, 'a: 'state, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx>>
     /// For `iter: &mut Iter<T>`, suppose a borrow of `(*iter).1` keeps
     /// `*iter` expanded. Even if `(*iter).0↓RegionsIn(T)` is dead, the caller
     /// can still read the updated `Iter<T>` after the call. Keep `Exclusive`
-    /// on `(*iter).0` so that once the sibling borrow ends, folding both
-    /// fields can restore `Exclusive` on `*iter`.
+    /// on `(*iter).0` until the sibling borrow ends. Folding both fields
+    /// then restores `Exclusive` on `*iter`.
     ///
     /// [`Self::finish_weakening_places_with_dead_lifetime_projections`]
     /// revisits any places that still have to retain their capabilities.
@@ -488,11 +488,12 @@ impl<'state, 'a: 'state, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx>>
     /// Whether an outstanding edge requires us to preserve any capability
     /// above `Write` on `place` until that edge is removed.
     ///
-    /// Work backwards from the capability we must return when a mutable
-    /// borrow ends. The referent must be initialized, so we need to recover
-    /// `Exclusive` on it. Each fold along the way needs `Exclusive` on its
-    /// fields. Folding at `Write` would only allow overwriting the referent.
-    /// A dead lifetime projection does not discharge this obligation.
+    /// Work backwards from the obligation to return an initialized referent
+    /// when a mutable borrow ends. Recovering `Exclusive` on the referent
+    /// requires `Exclusive` on each field we fold into it. The same reasoning
+    /// applies recursively to expanded fields, even when their lifetime
+    /// projections are dead. Folding at `Write` would only permit overwriting
+    /// the referent.
     ///
     /// We enforce this conservatively by protecting the children of every
     /// borrow-PCG place expansion, without tracing each one back to a loan.
