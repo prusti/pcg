@@ -392,28 +392,25 @@ impl<'state, 'a: 'state, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx>>
         Ok(())
     }
 
-    /// A place whose lifetime projection is dead can no longer be used, so once
-    /// the edge into that projection is removed, the place retains only
-    /// [`CapabilityKind::Write`].
+    /// When an edge into a dead lifetime projection is removed, weaken its
+    /// place to [`CapabilityKind::Write`] if no remaining edge needs the
+    /// stronger capability.
     ///
-    /// Consumers may still need the value to end a borrow or fold the place
-    /// into its parent. Revisit such places in
-    /// [`Self::finish_weakening_places_with_dead_lifetime_projections`].
+    /// [`Self::finish_weakening_places_with_dead_lifetime_projections`]
+    /// revisits any places that still have to retain their capabilities.
     fn weaken_places_with_dead_lifetime_projections(
         &mut self,
         edge: &BorrowPcgEdgeKind<'tcx>,
     ) -> Result<(), PcgError> {
         for place in self.places_with_dead_lifetime_projections(edge) {
-            if !self.place_in_use(place) {
+            if !self.must_defer_weakening(place) {
                 self.weaken_place_with_dead_lifetime_projection(place)?;
             }
         }
         Ok(())
     }
 
-    /// Called once all of `removed_edges`, which are removed together, are
-    /// gone: weakens the places whose lifetime projections their removal left
-    /// dead and that are no longer in use.
+    /// Reconsider deferred weakening after removing the whole group of edges.
     pub(crate) fn finish_weakening_places_with_dead_lifetime_projections(
         &mut self,
         removed_edges: &[BorrowPcgEdge<'tcx>],
@@ -473,9 +470,21 @@ impl<'state, 'a: 'state, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx>>
         Ok(())
     }
 
-    /// A parent fold consumes its children's capabilities. Once the expansion
-    /// is removed, children that leave the graph need no separate weakening.
-    fn place_in_use(&self, place: Place<'tcx>) -> bool {
+    /// Whether an outstanding edge requires us to preserve any capability
+    /// above `Write` on `place` until that edge is removed.
+    ///
+    /// A dereference `x -> *x` can leave capabilities above `Write` on both
+    /// endpoints. For example, `x` can retain `ShallowExclusive` while `*x`
+    /// has `Exclusive`. Preserve both until the dereference collapses.
+    ///
+    /// A field expansion `x -> {x.f, x.g}` leaves `x` with either no capability
+    /// or `Read`, which is incomparable with `Write`. Only the children need
+    /// protection. Collapsing the expansion consumes their capabilities to
+    /// restore `x`.
+    ///
+    /// For a borrow `y = &mut x`, preserve the capability on `y` until the
+    /// borrow ends and returns the loaned capability to `x`.
+    fn must_defer_weakening(&self, place: Place<'tcx>) -> bool {
         let place = MaybeLabelledPlace::Current(place);
         self.pcg
             .borrow
