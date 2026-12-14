@@ -396,6 +396,15 @@ impl<'state, 'a: 'state, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx>>
     /// place to [`CapabilityKind::Write`] if no remaining edge needs the
     /// stronger capability.
     ///
+    /// For example, `let r = &mut x;` creates a borrow edge `x -> r↓'a`.
+    /// Once `r↓'a` is dead, removing this edge restores access to `x`.
+    /// If no other edge needs `Exclusive` on `r`, weaken it to `Write` so
+    /// that `r` can be overwritten but the expired reference cannot be read.
+    ///
+    /// If a flow into `p.f↓'a` is removed while `p -> {p.f, p.g}` is still
+    /// expanded, keep `Exclusive` on `p.f`. Folding `p` consumes that capability
+    /// along with the one on `p.g` to restore `Exclusive` on `p`.
+    ///
     /// [`Self::finish_weakening_places_with_dead_lifetime_projections`]
     /// revisits any places that still have to retain their capabilities.
     fn weaken_places_with_dead_lifetime_projections(
