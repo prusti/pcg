@@ -9,6 +9,24 @@ use pcg::{
 };
 use pcg_tests::{BodySelector, run_pcg_on_str};
 
+fn check_borrows<const N: usize>(
+    input: &str,
+    names: [&'static str; N],
+    check: for<'tcx> fn(&PcgBasicBlock<'_, 'tcx>, [Place<'tcx>; N]),
+) {
+    run_pcg_on_str(
+        input,
+        BodySelector::FirstFunction,
+        true,
+        move |mut analysis| {
+            let ctxt = analysis.ctxt();
+            let locals = names.map(|name| ctxt.local_place(name).unwrap());
+            let block = analysis.get_all_for_bb(START_BLOCK).unwrap().unwrap();
+            check(&block, locals);
+        },
+    );
+}
+
 fn graph_after_borrow<'graph, 'tcx>(
     block: &'graph PcgBasicBlock<'_, 'tcx>,
     assigned: Place<'tcx>,
@@ -55,12 +73,8 @@ fn nested_mutable_borrows_end_child_first() {
             let _d = &mut c;
         }
     "#;
-    run_pcg_on_str(input, BodySelector::FirstFunction, true, |mut analysis| {
-        let ctxt = analysis.ctxt();
-        let block = analysis.get_all_for_bb(START_BLOCK).unwrap().unwrap();
-        let [a, b, c, d] = ["a", "b", "c", "_d"].map(|name| ctxt.local_place(name).unwrap());
-
-        let mut removed = removed_mutable_borrows(&block);
+    check_borrows(input, ["a", "b", "c", "_d"], |block, [a, b, c, d]| {
+        let mut removed = removed_mutable_borrows(block);
         removed.retain(|(assigned, _)| [b, c, d].contains(&assigned.place()));
         assert_eq!(
             removed,
@@ -82,11 +96,8 @@ fn borrowing_a_reassigned_reference_does_not_block_its_old_value() {
             **c = 3;
         }
     "#;
-    run_pcg_on_str(input, BodySelector::FirstFunction, true, |mut analysis| {
-        let ctxt = analysis.ctxt();
-        let block = analysis.get_all_for_bb(START_BLOCK).unwrap().unwrap();
-        let [first, b, c] = ["first", "b", "c"].map(|name| ctxt.local_place(name).unwrap());
-        let graph = graph_after_borrow(&block, c);
+    check_borrows(input, ["first", "b", "c"], |block, [first, b, c]| {
+        let graph = graph_after_borrow(block, c);
         let old = graph
             .edges()
             .find_map(|edge| match edge.kind() {
@@ -100,7 +111,7 @@ fn borrowing_a_reassigned_reference_does_not_block_its_old_value() {
             .unwrap();
         assert_eq!(old.place(), b);
         assert!(old.is_old());
-        let mut removed = removed_mutable_borrows(&block);
+        let mut removed = removed_mutable_borrows(block);
         removed.retain(|(_, p)| [first, b].contains(&p.place()));
         assert_eq!(removed, [(old, first.into()), (c.into(), b.into())]);
     });

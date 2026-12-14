@@ -3,7 +3,7 @@
 use pcg::{
     borrow_pcg::{action::BorrowPcgActionKind, edge::kind::BorrowPcgEdgeKind},
     pcg::{CapabilityKind, EvalStmtPhase},
-    rustc_interface::middle::mir::StatementKind,
+    rustc_interface::middle::mir::{StatementKind, TerminatorKind},
 };
 use pcg_tests::{BodySelector, run_pcg_on_str};
 
@@ -23,7 +23,8 @@ fn retain_field_permission_until_parent_collapses() {
     "#;
     run_pcg_on_str(input, BodySelector::FirstFunction, true, |mut analysis| {
         let ctxt = analysis.ctxt();
-        let wrapper = ctxt.local_place("iter").unwrap().project_deref(ctxt);
+        let iter = ctxt.local_place("iter").unwrap();
+        let wrapper = iter.project_deref(ctxt);
         let list = wrapper.expand_field(None, ctxt).unwrap()[0];
         let head = list.expand_field(None, ctxt).unwrap()[0];
         let target = head.to_rust_place(ctxt);
@@ -39,10 +40,21 @@ fn retain_field_permission_until_parent_collapses() {
                 Some((block, index))
             })
             .expect("replacement of iter.0.head");
-        let block = analysis.get_all_for_bb(block).unwrap().unwrap();
+        let statements = std::iter::successors(Some(block), |&block| {
+            match &ctxt.body()[block].terminator().kind {
+                TerminatorKind::Drop { target, .. } | TerminatorKind::Goto { target } => {
+                    Some(*target)
+                }
+                TerminatorKind::Return => None,
+                other => panic!("unexpected terminator after replacement: {other:?}"),
+            }
+        })
+        .flat_map(|block| analysis.get_all_for_bb(block).unwrap().unwrap().statements)
+        .skip(assignment + 1)
+        .collect::<Vec<_>>();
         let mut folds = Vec::new();
         let mut after_projection_death = None;
-        for stmt in &block.statements[assignment + 1..] {
+        for stmt in &statements {
             for phase in EvalStmtPhase::phases() {
                 let actions = stmt.actions(phase).borrow_pcg_actions();
                 for action in actions.actions() {
@@ -85,7 +97,11 @@ fn retain_field_permission_until_parent_collapses() {
             state.place_capability(list, ctxt),
             Some(CapabilityKind::Exclusive)
         );
-        let final_state = &block.statements.last().unwrap().states[EvalStmtPhase::PostMain];
+        let final_state = &statements.last().unwrap().states[EvalStmtPhase::PostMain];
+        assert_eq!(
+            final_state.place_capability(iter, ctxt),
+            Some(CapabilityKind::Write)
+        );
         for place in [head, list, wrapper] {
             assert_eq!(final_state.place_capability(place, ctxt), None);
         }
