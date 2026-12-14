@@ -6,7 +6,7 @@ use itertools::Itertools;
 use crate::{
     borrow_pcg::{
         borrow_pcg_edge::{BlockedNode, BorrowPcgEdgeRef, LocalNode},
-        edge::kind::BorrowPcgEdgeKind,
+        edge::{borrow::BorrowEdge, kind::BorrowPcgEdgeKind},
         edge_data::EdgeData,
         validity_conditions::ValidityConditions,
     },
@@ -257,6 +257,24 @@ impl<'graph, 'tcx> FrozenGraphRef<'graph, 'tcx> {
                 .cloned()
                 .unwrap_or_default(),
         )
+    }
+
+    /// Ending a borrow reads its assigned reference. A mutable borrow of
+    /// that place must return it first, even if the assigned lifetime
+    /// projection is already a leaf. Snapshotting the projection leaves
+    /// the place unchanged, whereas reassignment labels the old place.
+    pub(super) fn has_dependent_mutable_borrow(
+        &self,
+        borrow: &BorrowEdge<'tcx>,
+        ctxt: CompilerCtxt<'_, 'tcx>,
+    ) -> bool {
+        self.edges_blocking(ctxt)
+            .get(&PcgNode::Place(borrow.assigned_ref()))
+            .is_some_and(|edges| {
+                edges.iter().any(
+                    |edge| matches!(edge.kind, BorrowPcgEdgeKind::Borrow(child) if child.is_mut()),
+                )
+            })
     }
 
     pub fn has_edge_blocking<'slf, 'a: 'graph, 'bc: 'graph>(

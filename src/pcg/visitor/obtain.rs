@@ -396,18 +396,15 @@ impl<'state, 'a: 'state, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx>>
     /// the edge into that projection is removed, the place retains only
     /// [`CapabilityKind::Write`].
     ///
-    /// The place may still be dereferenced, reached by a dereference of its
-    /// parent, or the borrow assigned to it still be in the graph, in edges
-    /// that are removed only later; consumers of the actions may need the
-    /// place's value to apply those removals. Such a place is not weakened
-    /// while it is in use, see
+    /// Consumers may still need the value to end a borrow or fold the place
+    /// into its parent. Revisit such places in
     /// [`Self::finish_weakening_places_with_dead_lifetime_projections`].
     fn weaken_places_with_dead_lifetime_projections(
         &mut self,
         edge: &BorrowPcgEdgeKind<'tcx>,
     ) -> Result<(), PcgError> {
         for place in self.places_with_dead_lifetime_projections(edge) {
-            if !self.reference_in_use(place) {
+            if !self.place_in_use(place) {
                 self.weaken_place_with_dead_lifetime_projection(place)?;
             }
         }
@@ -476,10 +473,9 @@ impl<'state, 'a: 'state, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx>>
         Ok(())
     }
 
-    /// Whether the graph still dereferences `place`, reaches it by a
-    /// dereference of its parent (whose removal packs `place` back into the
-    /// parent), or contains the borrow assigned to it.
-    fn reference_in_use(&self, place: Place<'tcx>) -> bool {
+    /// A parent fold consumes its children's capabilities. Once the expansion
+    /// is removed, children that leave the graph need no separate weakening.
+    fn place_in_use(&self, place: Place<'tcx>) -> bool {
         let place = MaybeLabelledPlace::Current(place);
         self.pcg
             .borrow
@@ -490,6 +486,9 @@ impl<'state, 'a: 'state, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx>>
                     deref.blocked_place == place || deref.deref_place == place
                 }
                 BorrowPcgEdgeKind::Borrow(borrow) => borrow.assigned_ref == place,
+                BorrowPcgEdgeKind::BorrowPcgExpansion(BorrowPcgExpansion::Place(expansion)) => {
+                    expansion.expansion().contains(&place)
+                }
                 _ => false,
             })
     }
