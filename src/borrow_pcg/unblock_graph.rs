@@ -2,17 +2,15 @@
 use std::marker::PhantomData;
 
 use derive_more::From;
+use petgraph::{algo::toposort, graph::DiGraph};
 
 use crate::{
-    borrow_pcg::borrow_pcg_edge::{BorrowPcgEdge, BorrowPcgEdgeRef},
+    borrow_pcg::{
+        borrow_pcg_edge::{BlockedNode, BorrowPcgEdge, BorrowPcgEdgeLike},
+        state::BorrowsState,
+    },
     error::PcgInternalError,
-    utils::{HasBorrowCheckerCtxt, data_structures::HashSet},
-};
-
-use super::borrow_pcg_edge::{BlockedNode, BorrowPcgEdgeLike};
-use crate::{
-    borrow_pcg::{edge_data::EdgeData, state::BorrowsState},
-    utils::CompilerCtxt,
+    utils::{CompilerCtxt, HasBorrowCheckerCtxt, data_structures::HashMap},
 };
 
 type UnblockEdge<'tcx> = BorrowPcgEdge<'tcx>;
@@ -21,7 +19,8 @@ type UnblockEdge<'tcx> = BorrowPcgEdge<'tcx>;
 /// in order to unblock a given node.
 #[derive(Clone, Debug)]
 pub struct UnblockGraph<'tcx, Edge = UnblockEdge<'tcx>> {
-    edges: HashSet<Edge>,
+    /// Each arc points from a PCG edge to one that must be removed after it.
+    dependencies: DiGraph<Edge, ()>,
     _marker: PhantomData<&'tcx ()>,
 }
 
@@ -44,58 +43,35 @@ impl<Edge> BorrowPcgUnblockAction<'_, Edge> {
     }
 }
 
-impl<'tcx, Edge: std::fmt::Debug + Clone + Eq + std::hash::Hash> UnblockGraph<'tcx, Edge> {
-    /// Returns an ordered list of actions to unblock the edges in the graph.
-    /// This is essentially a topological sort of the edges.
+impl<'tcx, Edge: std::fmt::Debug + Clone> UnblockGraph<'tcx, Edge> {
+    /// Returns the actions in removal dependency order.
     pub fn actions<'a, Ctxt: HasBorrowCheckerCtxt<'a, 'tcx>>(
         self,
-        ctxt: Ctxt,
+        _ctxt: Ctxt,
     ) -> Result<Vec<BorrowPcgUnblockAction<'tcx, Edge>>, PcgInternalError>
     where
         'tcx: 'a,
-        Edge: EdgeData<'tcx, Ctxt>,
     {
-        let mut edges = self.edges;
-        let mut actions = vec![];
-
-        while !edges.is_empty() {
-            let mut to_keep = edges.clone();
-
-            let should_kill_edge = |edge: &Edge| {
-                edge.blocked_by_nodes(ctxt)
-                    .all(|node| edges.iter().all(|e| !e.blocks_node(node.into(), ctxt)))
-            };
-            for edge in &edges {
-                if should_kill_edge(edge) {
-                    actions.push(BorrowPcgUnblockAction::new(edge.clone()));
-                    to_keep.remove(edge);
-                }
-            }
-            if to_keep.len() >= edges.len() {
-                return Err(PcgInternalError::new(format!(
-                    "Didn't remove any leaves {edges:#?}"
-                )));
-            }
-            edges = to_keep;
-        }
-        Ok(actions)
+        let order = toposort(&self.dependencies, None).map_err(|cycle| {
+            PcgInternalError::new(format!(
+                "Cyclic removal dependency involving {:?}",
+                self.dependencies[cycle.node_id()]
+            ))
+        })?;
+        Ok(order
+            .into_iter()
+            .map(|id| BorrowPcgUnblockAction::new(self.dependencies[id].clone()))
+            .collect())
     }
 }
 
 impl<'tcx> UnblockGraph<'tcx> {
-    pub(crate) fn new() -> Self {
-        Self {
-            edges: HashSet::default(),
-            _marker: PhantomData,
-        }
-    }
-
     pub fn for_node(
         node: impl Into<BlockedNode<'tcx>>,
         state: &BorrowsState<'_, 'tcx>,
         ctxt: CompilerCtxt<'_, 'tcx>,
     ) -> Self {
-        Self::for_nodes(vec![node], state, ctxt)
+        Self::for_nodes([node], state, ctxt)
     }
 
     pub fn for_nodes(
@@ -103,57 +79,40 @@ impl<'tcx> UnblockGraph<'tcx> {
         state: &BorrowsState<'_, 'tcx>,
         ctxt: CompilerCtxt<'_, 'tcx>,
     ) -> Self {
-        let mut ug = Self::new();
-        for node in nodes {
-            ug.unblock_node(node.into(), state, ctxt);
+        let graph = state.graph().frozen_graph();
+        let mut dependencies = DiGraph::new();
+        let mut indices = HashMap::default();
+        let mut pending = nodes
+            .into_iter()
+            .flat_map(|node| graph.get_edges_blocking(node.into(), ctxt))
+            .map(|edge| (edge, None))
+            .collect::<Vec<_>>();
+        while let Some((edge, dependent)) = pending.pop() {
+            let id = *indices.entry(edge).or_insert_with(|| {
+                let id = dependencies.add_node(edge.to_owned_edge());
+                pending.extend(
+                    graph
+                        .removal_predecessors(edge.kind, ctxt)
+                        .map(|predecessor| (predecessor, Some(id))),
+                );
+                id
+            });
+            if let Some(dependent) = dependent {
+                dependencies.add_edge(id, dependent, ());
+            }
         }
-        ug
+        Self {
+            dependencies,
+            _marker: PhantomData,
+        }
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.edges.is_empty()
+        self.dependencies.node_count() == 0
     }
 
     pub(crate) fn edges(&self) -> impl Iterator<Item = &UnblockEdge<'tcx>> {
-        self.edges.iter()
-    }
-
-    fn add_dependency(&mut self, unblock_edge: UnblockEdge<'tcx>) -> bool {
-        self.edges.insert(unblock_edge)
-    }
-
-    pub(crate) fn kill_edge<
-        'a,
-        Edge: BorrowPcgEdgeLike<'tcx> + EdgeData<'tcx, Ctxt>,
-        Ctxt: Copy + HasBorrowCheckerCtxt<'a, 'tcx>,
-    >(
-        &mut self,
-        edge: &Edge,
-        borrows: &BorrowsState<'a, 'tcx>,
-        ctxt: Ctxt,
-    ) where
-        'tcx: 'a,
-    {
-        if self.add_dependency(edge.clone().to_owned_edge()) {
-            for blocking_node in edge.blocked_by_nodes(ctxt) {
-                self.unblock_node(blocking_node.into(), borrows, ctxt.bc_ctxt());
-            }
-        }
-    }
-
-    #[tracing::instrument(skip(self, borrows, ctxt))]
-    pub(crate) fn unblock_node<'a: 'slf, 'slf, Ctxt: Copy + HasBorrowCheckerCtxt<'a, 'tcx>>(
-        &'slf mut self,
-        node: BlockedNode<'tcx>,
-        borrows: &'slf BorrowsState<'a, 'tcx>,
-        ctxt: Ctxt,
-    ) where
-        'tcx: 'a,
-        BorrowPcgEdgeRef<'tcx, 'slf>: EdgeData<'tcx, Ctxt>,
-    {
-        for edge in borrows.edges_blocking(node, ctxt.bc_ctxt()) {
-            self.kill_edge(&edge, borrows, ctxt);
-        }
+        self.dependencies.node_weights()
     }
 }

@@ -15,10 +15,7 @@ use crate::{
             kind::BorrowPcgEdgeKind,
         },
         edge_data::EdgeData,
-        graph::{
-            Conditioned,
-            frozen::{CachedLeafEdges, FrozenGraphRef},
-        },
+        graph::{Conditioned, frozen::FrozenGraphRef},
         region_projection::{LifetimeProjectionLabel, LocalLifetimeProjection, PlaceOrConst},
     },
     pcg::{
@@ -26,7 +23,7 @@ use crate::{
         obtain::{PlaceCollapser, PlaceObtainer},
     },
     utils::{
-        CompilerCtxt, DataflowCtxt, DebugCtxt, HasPlace, PackStrategy, Place,
+        DataflowCtxt, DebugCtxt, HasPlace, PackStrategy, Place,
         data_structures::{HashMap, HashSet},
         display::DisplayWithCompilerCtxt,
         maybe_old::MaybeLabelledPlace,
@@ -44,23 +41,6 @@ enum RemovalAction<'tcx> {
         Reason,
     ),
     RemoveOtherEdge(BorrowPcgEdge<'tcx>, Reason),
-}
-
-fn removal_candidates<'graph, 'a: 'graph, 'tcx: 'a>(
-    graph: &FrozenGraphRef<'graph, 'tcx>,
-    ctxt: CompilerCtxt<'a, 'tcx>,
-) -> CachedLeafEdges<'graph, 'tcx> {
-    let mut leaves = graph.leaf_edges(ctxt);
-    // Ending a borrow reads its assigned reference. A mutable child must
-    // return that version of the place even if the projection is a leaf.
-    leaves.retain(|edge| match edge.kind {
-        BorrowPcgEdgeKind::Borrow(borrow) => !graph
-            .get_edges_blocking(PcgNode::Place(borrow.assigned_ref()), ctxt)
-            .into_iter()
-            .any(|edge| matches!(edge.kind, BorrowPcgEdgeKind::Borrow(child) if child.is_mut())),
-        _ => true,
-    });
-    leaves
 }
 
 impl<'pcg, 'a: 'pcg, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx> + DebugCtxt>
@@ -544,7 +524,7 @@ impl<'pcg, 'a: 'pcg, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx> + DebugCtxt>
                 }
             }
         };
-        let leaf_edges = removal_candidates(&fg, ctxt.bc_ctxt());
+        let leaf_edges = fg.removable_edges(ctxt.bc_ctxt());
         let deref_edges = || {
             leaf_edges.iter().filter_map(|edge| match edge.kind {
                 BorrowPcgEdgeKind::Deref(deref) => Some((edge, deref)),

@@ -143,6 +143,42 @@ impl<'graph, 'tcx, P: PcgNodeComponent, EdgeKind: std::hash::Hash + Eq, VC>
 }
 
 impl<'graph, 'tcx> FrozenGraphRef<'graph, 'tcx> {
+    /// Edges that must be removed before `edge` can be removed.
+    pub(in crate::borrow_pcg) fn removal_predecessors<'slf>(
+        &'slf self,
+        edge: &'slf BorrowPcgEdgeKind<'tcx>,
+        ctxt: CompilerCtxt<'_, 'tcx>,
+    ) -> impl Iterator<Item = BorrowPcgEdgeRef<'tcx, 'graph>> + 'slf {
+        let index = self.edges_blocking(ctxt);
+        let blocking = move |node: PcgNode<'tcx>| index.get(&node).into_iter().flatten().copied();
+        let structural = edge
+            .blocked_by_nodes(ctxt)
+            .flat_map(move |node| blocking(node.into()));
+
+        // A mutable child must return the capability to this version of the
+        // assigned place before the parent borrow can end, regardless of
+        // lifetime projection labels.
+        let assigned_ref = match edge {
+            BorrowPcgEdgeKind::Borrow(borrow) => Some(PcgNode::Place(borrow.assigned_ref())),
+            _ => None,
+        };
+        let permission = assigned_ref
+            .into_iter()
+            .flat_map(blocking)
+            .filter(|edge| matches!(edge.kind, BorrowPcgEdgeKind::Borrow(child) if child.is_mut()));
+        structural.chain(permission)
+    }
+
+    pub(crate) fn removable_edges(
+        &self,
+        ctxt: CompilerCtxt<'_, 'tcx>,
+    ) -> Vec<BorrowPcgEdgeRef<'tcx, 'graph>> {
+        self.graph
+            .edges()
+            .filter(|edge| self.removal_predecessors(edge.kind, ctxt).next().is_none())
+            .collect()
+    }
+
     pub(crate) fn is_acyclic<'mir: 'graph, 'bc: 'graph>(
         &self,
         ctxt: CompilerCtxt<'mir, 'tcx>,

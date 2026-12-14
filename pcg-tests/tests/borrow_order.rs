@@ -1,7 +1,11 @@
 #![feature(rustc_private)]
 
 use pcg::{
-    borrow_pcg::{edge::kind::BorrowPcgEdgeKind, graph::BorrowsGraph},
+    borrow_pcg::{
+        edge::kind::BorrowPcgEdgeKind,
+        state::BorrowsState,
+        unblock_graph::{BorrowPcgUnblockAction, UnblockGraph},
+    },
     pcg::EvalStmtPhase,
     results::PcgBasicBlock,
     rustc_interface::middle::mir::START_BLOCK,
@@ -27,39 +31,46 @@ fn check_borrows<const N: usize>(
     );
 }
 
-fn graph_after_borrow<'graph, 'tcx>(
-    block: &'graph PcgBasicBlock<'_, 'tcx>,
+fn state_after_borrow<'block, 'a, 'tcx: 'a>(
+    block: &'block PcgBasicBlock<'a, 'tcx>,
     assigned: Place<'tcx>,
-) -> &'graph BorrowsGraph<'tcx> {
+) -> Option<&'block BorrowsState<'a, 'tcx>> {
     block
         .statements
         .iter()
-        .map(|stmt| stmt.states[EvalStmtPhase::PostMain].borrow_pcg().graph())
-        .find(|graph| {
-            graph.edges().any(|edge| {
+        .map(|stmt| stmt.states[EvalStmtPhase::PostMain].borrow_pcg())
+        .find(|state| {
+            state.graph().edges().any(|edge| {
                 matches!(edge.kind(), BorrowPcgEdgeKind::Borrow(borrow)
                     if borrow.assigned_ref().as_current_place() == Some(assigned))
             })
         })
-        .unwrap()
+}
+
+fn mutable_borrow<'tcx>(
+    action: BorrowPcgUnblockAction<'tcx>,
+) -> Option<(MaybeLabelledPlace<'tcx>, MaybeLabelledPlace<'tcx>)> {
+    match action.edge().kind() {
+        BorrowPcgEdgeKind::Borrow(borrow) if borrow.is_mut() => {
+            Some((borrow.assigned_ref(), borrow.blocked_place()))
+        }
+        _ => None,
+    }
 }
 
 fn removed_mutable_borrows<'tcx>(
     block: &PcgBasicBlock<'_, 'tcx>,
 ) -> Vec<(MaybeLabelledPlace<'tcx>, MaybeLabelledPlace<'tcx>)> {
-    let mut removed = Vec::new();
-    for stmt in &block.statements {
-        for phase in EvalStmtPhase::phases() {
-            for action in stmt.actions(phase).borrow_pcg_unblock_actions() {
-                if let BorrowPcgEdgeKind::Borrow(borrow) = action.edge().kind()
-                    && borrow.is_mut()
-                {
-                    removed.push((borrow.assigned_ref(), borrow.blocked_place()));
-                }
-            }
-        }
-    }
-    removed
+    block
+        .statements
+        .iter()
+        .flat_map(|stmt| {
+            EvalStmtPhase::phases()
+                .into_iter()
+                .flat_map(|phase| stmt.actions(phase).borrow_pcg_unblock_actions())
+        })
+        .filter_map(mutable_borrow)
+        .collect()
 }
 
 #[test]
@@ -97,7 +108,7 @@ fn borrowing_a_reassigned_reference_does_not_block_its_old_value() {
         }
     "#;
     check_borrows(input, ["first", "b", "c"], |block, [first, b, c]| {
-        let graph = graph_after_borrow(block, c);
+        let graph = state_after_borrow(block, c).unwrap().graph();
         let old = graph
             .edges()
             .find_map(|edge| match edge.kind() {
@@ -115,4 +126,38 @@ fn borrowing_a_reassigned_reference_does_not_block_its_old_value() {
         removed.retain(|(_, p)| [first, b].contains(&p.place()));
         assert_eq!(removed, [(old, first.into()), (c.into(), b.into())]);
     });
+}
+
+#[test]
+fn reborrow_after_call_uses_the_same_place_across_projection_snapshots() {
+    let input = include_str!("../../test-files/107_swap2.rs");
+    run_pcg_on_str(
+        input,
+        BodySelector::DefPath("client"),
+        true,
+        |mut analysis| {
+            let ctxt = analysis.ctxt();
+            let [s, x, z] = ["s", "x", "z"].map(|name| ctxt.local_place(name).unwrap());
+            let blocks = analysis.results_for_all_blocks().unwrap();
+            let (block, state) = blocks
+                .iter()
+                .flatten()
+                .find_map(|block| Some((block, state_after_borrow(block, z)?)))
+                .unwrap();
+
+            // The earlier reborrow through x labelled its projection before the
+            // call. The flow created by z starts at a later snapshot of x.
+            let unblocking = UnblockGraph::for_node(s, state, ctxt)
+                .actions(ctxt)
+                .unwrap();
+            let expected = [(z.into(), x.into()), (x.into(), s.into())];
+            for mut removed in [
+                unblocking.into_iter().filter_map(mutable_borrow).collect(),
+                removed_mutable_borrows(block),
+            ] {
+                removed.retain(|(assigned, _)| [x, z].contains(&assigned.place()));
+                assert_eq!(removed, expected);
+            }
+        },
+    );
 }

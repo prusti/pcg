@@ -525,14 +525,6 @@ impl<'a, 'tcx> BorrowsState<'a, 'tcx> {
         self.graph.filter_for_path(path, ctxt);
     }
 
-    pub(crate) fn edges_blocking<'slf, 'mir: 'slf>(
-        &'slf self,
-        node: BlockedNode<'tcx>,
-        ctxt: CompilerCtxt<'mir, 'tcx>,
-    ) -> Vec<BorrowPcgEdgeRef<'tcx, 'slf>> {
-        self.graph.edges_blocking(node, ctxt).collect()
-    }
-
     #[must_use]
     pub fn nodes_blocking<'slf, 'mir: 'slf>(
         &'slf self,

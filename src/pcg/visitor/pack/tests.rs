@@ -1,8 +1,8 @@
-use super::removal_candidates;
 use crate::{
     PcgCtxtCreator,
     borrow_pcg::{
-        borrow_pcg_edge::BorrowPcgEdgeLike, edge::kind::BorrowPcgEdgeKind, graph::BorrowsGraph,
+        borrow_pcg_edge::BorrowPcgEdgeLike, edge::kind::BorrowPcgEdgeKind, state::BorrowsState,
+        unblock_graph::UnblockGraph,
     },
     pcg::EvalStmtPhase,
     run_pcg,
@@ -30,7 +30,7 @@ fn nested_borrow_blocks_parent_after_projection_flows_expire() {
             let creator = PcgCtxtCreator::new(tcx);
             let mut analysis = run_pcg(creator.new_nll_ctxt(&body));
             let ctxt = analysis.ctxt();
-            let [parent, child] = ["y", "z"].map(|name| ctxt.local_place(name).unwrap());
+            let [root, parent, child] = ["x", "y", "z"].map(|name| ctxt.local_place(name).unwrap());
             let assignment = ctxt.body().basic_blocks[START_BLOCK]
                 .statements
                 .iter()
@@ -42,16 +42,22 @@ fn nested_borrow_blocks_parent_after_projection_flows_expire() {
             let state = &block.statements[assignment].states[EvalStmtPhase::PostMain];
 
             // Reproduce the intermediate packing state in which both
-            // lifetime projections are leaves but z still owns y.
-            let mut graph = BorrowsGraph::default();
+            // lifetime projections are leaves but z still holds the capability to y.
+            let mut borrows = BorrowsState::default();
             for edge in state.borrow_pcg().graph().edges() {
                 if matches!(edge.kind, BorrowPcgEdgeKind::Borrow(_)) {
-                    graph.insert(edge.to_owned_edge(), ctxt);
+                    borrows.graph.insert(edge.to_owned_edge(), ctxt);
                 }
             }
-            assert_eq!(graph.frozen_graph().leaf_edges(ctxt).len(), 2);
-            for expected in [child, parent] {
-                let candidates = removal_candidates(&graph.frozen_graph(), ctxt);
+            assert_eq!(borrows.graph().frozen_graph().leaf_edges(ctxt).len(), 2);
+            let actions = UnblockGraph::for_node(root, &borrows, ctxt)
+                .actions(ctxt)
+                .unwrap();
+            let [end_child, end_parent] = actions.as_slice() else {
+                panic!("Expected both borrows to be removed, got {actions:?}");
+            };
+            for (expected, action) in [(child, end_child), (parent, end_parent)] {
+                let candidates = borrows.graph().frozen_graph().removable_edges(ctxt);
                 let [leaf] = candidates.as_slice() else {
                     panic!("Expected a single removable borrow, got {candidates:?}");
                 };
@@ -59,10 +65,10 @@ fn nested_borrow_blocks_parent_after_projection_flows_expire() {
                     unreachable!()
                 };
                 assert_eq!(borrow.assigned_ref().as_current_place(), Some(expected));
-                let kind = leaf.kind.clone();
-                graph.remove(&kind).unwrap();
+                assert_eq!(leaf.kind, action.edge().kind());
+                borrows.graph.remove(action.edge().kind()).unwrap();
             }
-            assert!(graph.edges().next().is_none());
+            assert!(borrows.graph().edges().next().is_none());
             Compilation::Stop
         }
     }
