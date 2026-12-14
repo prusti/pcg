@@ -436,45 +436,20 @@ impl<'state, 'a: 'state, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx>>
         Ok(())
     }
 
-    /// Whether an outstanding edge requires us to preserve any capability
-    /// above `Write` on `place` until that edge is removed.
+    /// A mutable borrow must return an initialized referent. Preserve
+    /// `Exclusive` on borrowed places, including nested fields that must
+    /// fold back into the referent, even when their lifetime projections die.
     ///
-    /// Work backwards from the obligation to return an initialized referent
-    /// when a mutable borrow ends. Recovering `Exclusive` on the referent
-    /// requires `Exclusive` on each field we fold into it. The same reasoning
-    /// applies recursively to expanded fields, even when their lifetime
-    /// projections are dead. Folding at `Write` would only permit overwriting
-    /// the referent.
-    ///
-    /// We enforce this conservatively by protecting the children of every
-    /// borrow-PCG place expansion, without tracing each one back to a loan.
-    ///
-    /// A dereference `x -> *x` can leave capabilities above `Write` on both
-    /// endpoints. For example, `x` can retain `ShallowExclusive` while `*x`
-    /// has `Exclusive`. Preserve both until the dereference collapses.
-    ///
-    /// A field expansion `x -> {x.f, x.g}` leaves `x` with either no capability
-    /// or `Read`, which is incomparable with `Write`. Only the children need
-    /// protection. Collapsing the expansion consumes their capabilities to
-    /// restore `x`.
-    ///
-    /// For a borrow `y = &mut x`, preserve the capability on `y` until the
-    /// borrow ends and returns the loaned capability to `x`.
+    /// An owned reference `x` can still hold `ShallowExclusive` while
+    /// dereferenced. Preserve it until the edge `x -> *x` collapses.
     fn must_defer_weakening(&self, place: Place<'tcx>) -> bool {
-        let place = MaybeLabelledPlace::Current(place);
-        self.pcg
-            .borrow
-            .graph()
-            .edges()
-            .any(|edge| match edge.kind() {
-                BorrowPcgEdgeKind::Deref(deref) => {
-                    deref.blocked_place == place || deref.deref_place == place
-                }
-                BorrowPcgEdgeKind::Borrow(borrow) => borrow.assigned_ref == place,
-                BorrowPcgEdgeKind::BorrowPcgExpansion(BorrowPcgExpansion::Place(expansion)) => {
-                    expansion.expansion().contains(&place)
-                }
-                _ => false,
+        place.as_borrowed_place(self.ctxt).is_some()
+            || self.pcg.borrow.graph().edges().any(|edge| {
+                matches!(
+                    edge.kind(),
+                    BorrowPcgEdgeKind::Deref(deref)
+                        if deref.blocked_place.as_current_place() == Some(place)
+                )
             })
     }
 
