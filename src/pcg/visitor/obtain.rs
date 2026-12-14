@@ -406,9 +406,10 @@ impl<'state, 'a: 'state, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx>>
     /// fields and collapse `p` at `Write`.
     ///
     /// For `iter: &mut Iter<T>`, suppose a borrow of `(*iter).1` keeps
-    /// `*iter` expanded. Removing a flow into a dead projection of `(*iter).0`
-    /// must preserve `Exclusive` on that field. Once the sibling borrow ends,
-    /// the borrow PCG folds both fields to restore `Exclusive` on `*iter`.
+    /// `*iter` expanded. Even if `(*iter).0↓RegionsIn(T)` is dead, the caller
+    /// can still read the updated `Iter<T>` after the call. Keep `Exclusive`
+    /// on `(*iter).0` so that once the sibling borrow ends, folding both
+    /// fields can restore `Exclusive` on `*iter`.
     ///
     /// [`Self::finish_weakening_places_with_dead_lifetime_projections`]
     /// revisits any places that still have to retain their capabilities.
@@ -486,6 +487,15 @@ impl<'state, 'a: 'state, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx>>
 
     /// Whether an outstanding edge requires us to preserve any capability
     /// above `Write` on `place` until that edge is removed.
+    ///
+    /// Work backwards from the capability we must return when a mutable
+    /// borrow ends. The referent must be initialized, so we need to recover
+    /// `Exclusive` on it. Each fold along the way needs `Exclusive` on its
+    /// fields. Folding at `Write` would only allow overwriting the referent.
+    /// A dead lifetime projection does not discharge this obligation.
+    ///
+    /// We enforce this conservatively by protecting the children of every
+    /// borrow-PCG place expansion, without tracing each one back to a loan.
     ///
     /// A dereference `x -> *x` can leave capabilities above `Write` on both
     /// endpoints. For example, `x` can retain `ShallowExclusive` while `*x`
