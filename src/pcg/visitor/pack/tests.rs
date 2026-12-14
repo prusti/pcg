@@ -1,6 +1,9 @@
+use super::removal_candidates;
 use crate::{
     PcgCtxtCreator,
-    borrow_pcg::edge::kind::BorrowPcgEdgeKind,
+    borrow_pcg::{
+        borrow_pcg_edge::BorrowPcgEdgeLike, edge::kind::BorrowPcgEdgeKind, graph::BorrowsGraph,
+    },
     pcg::EvalStmtPhase,
     run_pcg,
     rustc_interface::{
@@ -37,17 +40,20 @@ fn nested_borrow_blocks_parent_after_projection_flows_expire() {
                 .unwrap();
             let block = analysis.get_all_for_bb(START_BLOCK).unwrap().unwrap();
             let state = &block.statements[assignment].states[EvalStmtPhase::PostMain];
-            let mut graph = state.borrow_pcg().graph().clone();
 
             // Reproduce the intermediate packing state in which both
             // lifetime projections are leaves but z still owns y.
-            graph
-                .edges
-                .retain(|edge, _| matches!(edge, BorrowPcgEdgeKind::Borrow(_)));
+            let mut graph = BorrowsGraph::default();
+            for edge in state.borrow_pcg().graph().edges() {
+                if matches!(edge.kind, BorrowPcgEdgeKind::Borrow(_)) {
+                    graph.insert(edge.to_owned_edge(), ctxt);
+                }
+            }
+            assert_eq!(graph.frozen_graph().leaf_edges(ctxt).len(), 2);
             for expected in [child, parent] {
-                let leaves = graph.frozen_graph().leaf_edges(ctxt);
-                let [leaf] = leaves.as_slice() else {
-                    panic!("Expected a single removable borrow, got {leaves:?}");
+                let candidates = removal_candidates(&graph.frozen_graph(), ctxt);
+                let [leaf] = candidates.as_slice() else {
+                    panic!("Expected a single removable borrow, got {candidates:?}");
                 };
                 let BorrowPcgEdgeKind::Borrow(borrow) = leaf.kind else {
                     unreachable!()
@@ -56,7 +62,7 @@ fn nested_borrow_blocks_parent_after_projection_flows_expire() {
                 let kind = leaf.kind.clone();
                 graph.remove(&kind).unwrap();
             }
-            assert!(graph.edges.is_empty());
+            assert!(graph.edges().next().is_none());
             Compilation::Stop
         }
     }

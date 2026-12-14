@@ -5,8 +5,6 @@ pub(crate) mod join;
 pub(crate) mod loop_abstraction;
 pub(crate) mod materialize;
 mod mutate;
-#[cfg(test)]
-mod tests;
 
 use std::{borrow::Cow, marker::PhantomData};
 
@@ -426,12 +424,6 @@ impl<'tcx> BorrowsGraph<'tcx> {
     {
         self.edges()
             .filter(move |edge| Self::is_leaf_edge(edge, ctxt.bc_ctxt(), frozen_graph))
-            .filter(|edge| match edge.kind {
-                BorrowPcgEdgeKind::Borrow(borrow) => {
-                    !frozen_graph.has_dependent_mutable_borrow(borrow, ctxt.bc_ctxt())
-                }
-                _ => true,
-            })
             .collect()
     }
 
