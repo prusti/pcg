@@ -196,16 +196,14 @@ impl<'pcg, 'a: 'pcg, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx> + DebugCtxt>
         let mut worklist = graph
             .edges()
             .filter(|edge| match edge.kind {
-                BorrowPcgEdgeKind::Borrow(borrow) => {
-                    borrow
-                        .blocked_place
-                        .as_current_place()
-                        .is_some_and(|blocked| {
-                            accessed
-                                .iter()
-                                .any(|&accessed| blocked.conflicts_with(accessed))
-                        })
-                }
+                BorrowPcgEdgeKind::Borrow(borrow) => borrow
+                    .blocked_place
+                    .as_current_place()
+                    .is_some_and(|blocked| {
+                        accessed
+                            .iter()
+                            .any(|&accessed| blocked.conflicts_with(accessed))
+                    }),
                 // A delegation of a strict projection of the accessed place
                 // keeps the accessed place expanded, so it cannot be packed
                 // to regain its capability. A projection through a reference
