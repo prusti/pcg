@@ -7,7 +7,7 @@ use crate::{
     borrow_pcg::{
         borrow_pcg_edge::{BlockedNode, BorrowPcgEdgeRef, LocalNode},
         edge::kind::BorrowPcgEdgeKind,
-        edge_data::EdgeData,
+        edge_data::{BorrowAssignedPlace, EdgeData},
         validity_conditions::ValidityConditions,
     },
     pcg::{PcgNode, PcgNodeLike, PcgNodeWithPlace},
@@ -143,6 +143,33 @@ impl<'graph, 'tcx, P: PcgNodeComponent, EdgeKind: std::hash::Hash + Eq, VC>
 }
 
 impl<'graph, 'tcx> FrozenGraphRef<'graph, 'tcx> {
+    /// Edges that must be removed before `edge` can be removed.
+    pub(in crate::borrow_pcg) fn removal_predecessors<'slf>(
+        &'slf self,
+        edge: &'slf BorrowPcgEdgeKind<'tcx>,
+        ctxt: CompilerCtxt<'_, 'tcx>,
+    ) -> impl Iterator<Item = BorrowPcgEdgeRef<'tcx, 'graph>> + 'slf {
+        let edges_blocking = self.edges_blocking(ctxt);
+        edge.blocked_by_nodes(BorrowAssignedPlace::Include, ctxt)
+            .flat_map(move |node| {
+                edges_blocking
+                    .get(&node.into())
+                    .into_iter()
+                    .flatten()
+                    .copied()
+            })
+    }
+
+    pub(crate) fn removable_edges(
+        &self,
+        ctxt: CompilerCtxt<'_, 'tcx>,
+    ) -> Vec<BorrowPcgEdgeRef<'tcx, 'graph>> {
+        self.graph
+            .edges()
+            .filter(|edge| self.removal_predecessors(edge.kind, ctxt).next().is_none())
+            .collect()
+    }
+
     pub(crate) fn is_acyclic<'mir: 'graph, 'bc: 'graph>(
         &self,
         ctxt: CompilerCtxt<'mir, 'tcx>,
@@ -185,7 +212,7 @@ impl<'graph, 'tcx> FrozenGraphRef<'graph, 'tcx> {
             ) -> bool {
                 let curr = self.last();
                 let blocking_edges = curr
-                    .blocked_by_nodes(ctxt)
+                    .blocked_by_nodes(BorrowAssignedPlace::Exclude, ctxt)
                     .flat_map(|node| graph.get_edges_blocking(node.into(), ctxt))
                     .unique();
                 for edge in blocking_edges {

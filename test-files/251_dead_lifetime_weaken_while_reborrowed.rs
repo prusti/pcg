@@ -7,8 +7,9 @@ struct O<'a, 'b> {
 fn f() {
     let mut n = 4;
     let mut i = &mut n;
+    // PCG: bb0[11] pre_operands: _5: e
     // ~PCG: bb0[11] pre_operands: Weaken _5 from e to W
-    // PCG: bb0[14] pre_operands: Weaken _5 from E to W
+    // PCG: bb0[14] pre_operands: Weaken _5 from E to e
     let o = O { x: &mut i };
 }
 

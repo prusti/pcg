@@ -5,8 +5,8 @@ use crate::{
         GeneralizedLifetime,
         edge::kind::BorrowPcgEdgeType,
         edge_data::{
-            LabelEdgeLifetimeProjections, LabelEdgePlaces, LabelNodePredicate, NodeReplacement,
-            conditionally_label_places,
+            BorrowAssignedPlace, LabelEdgeLifetimeProjections, LabelEdgePlaces, LabelNodePredicate,
+            NodeReplacement, conditionally_label_places,
         },
         has_pcs_elem::{
             LabelLifetimeProjectionResult, LabelNodeContext, LabelPlace, PlaceLabeller,
@@ -189,13 +189,19 @@ impl<'tcx, Ctxt: Copy, P: PcgPlace<'tcx, Ctxt>> EdgeData<'tcx, Ctxt, P> for Borr
 
     fn blocked_by_nodes<'slf>(
         &'slf self,
+        assigned_place: BorrowAssignedPlace,
         ctxt: Ctxt,
     ) -> Box<dyn Iterator<Item = LocalNode<'tcx, P>> + 'slf>
     where
         'tcx: 'slf,
     {
-        let rp = self.assigned_lifetime_projection(ctxt);
-        Box::new(std::iter::once(LocalNode::LifetimeProjection(rp)))
+        let rp = LocalNode::LifetimeProjection(self.assigned_lifetime_projection(ctxt));
+        match assigned_place {
+            BorrowAssignedPlace::Include => {
+                Box::new([rp, LocalNode::Place(self.assigned_ref)].into_iter())
+            }
+            BorrowAssignedPlace::Exclude => Box::new(std::iter::once(rp)),
+        }
     }
 }
 

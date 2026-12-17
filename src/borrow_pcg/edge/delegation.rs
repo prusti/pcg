@@ -5,7 +5,8 @@ use crate::{
         self, borrow_pcg_edge,
         edge::kind::BorrowPcgEdgeType,
         edge_data::{
-            EdgeData, LabelEdgeLifetimeProjections, LabelEdgePlaces, conditionally_label_places,
+            BorrowAssignedPlace, EdgeData, LabelEdgeLifetimeProjections, LabelEdgePlaces,
+            conditionally_label_places,
         },
         has_pcs_elem::{
             LabelLifetimeProjectionResult, LabelNodeContext, LabelPlace, SourceOrTarget,
@@ -39,6 +40,7 @@ impl<'tcx, Ctxt: Copy, P: PcgPlace<'tcx, Ctxt>> EdgeData<'tcx, Ctxt, P>
 
     fn blocked_by_nodes<'slf>(
         &'slf self,
+        _assigned_place: BorrowAssignedPlace,
         _ctxt: Ctxt,
     ) -> Box<dyn Iterator<Item = borrow_pcg_edge::LocalNode<'tcx, P>> + 'slf>
     where

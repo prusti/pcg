@@ -124,7 +124,7 @@ impl<'a, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx>> PcgVisitor<'_, 'a, 'tcx, Ctxt> 
                     }
                 }
                 self.place_obtainer()
-                    .finish_weakening_places_with_dead_lifetime_projections(&removed_edges)?;
+                    .weaken_places_with_dead_lifetime_projections(&removed_edges)?;
             }
             _ => {}
         }

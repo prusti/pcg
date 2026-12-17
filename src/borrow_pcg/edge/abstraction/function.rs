@@ -10,8 +10,8 @@ use crate::{
         domain::{FunctionCallAbstractionInput, FunctionCallAbstractionOutput},
         edge::abstraction::AbstractionBlockEdge,
         edge_data::{
-            EdgeData, LabelEdgeLifetimeProjections, LabelEdgePlaces, LabelNodePredicate,
-            NodeReplacement,
+            BorrowAssignedPlace, EdgeData, LabelEdgeLifetimeProjections, LabelEdgePlaces,
+            LabelNodePredicate, NodeReplacement,
         },
         has_pcs_elem::{LabelLifetimeProjectionResult, PlaceLabeller},
         region_projection::{LifetimeProjectionLabel, PcgRegion},
@@ -1261,12 +1261,13 @@ where
 
     fn blocked_by_nodes<'slf>(
         &'slf self,
+        assigned_place: BorrowAssignedPlace,
         ctxt: Ctxt,
     ) -> Box<dyn Iterator<Item = LocalNode<'tcx, P>> + 'slf>
     where
         'tcx: 'slf,
     {
-        self.edge.blocked_by_nodes(ctxt)
+        self.edge.blocked_by_nodes(assigned_place, ctxt)
     }
 }
 

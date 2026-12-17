@@ -2,7 +2,7 @@ use crate::{
     borrow_pcg::{
         borrow_pcg_edge::BorrowPcgEdgeRef,
         edge::kind::BorrowPcgEdgeKind,
-        edge_data::EdgeData,
+        edge_data::{BorrowAssignedPlace, EdgeData},
         graph::materialize::{MaterializedEdge, SyntheticEdge},
     },
     pcg::{CapabilityKind, MaybeHasLocation, PcgNode, PcgNodeLike},
@@ -78,7 +78,7 @@ pub(super) trait Grapher<'a, 'tcx: 'a> {
                     .map(|node| self.insert_pcg_node(node))
                     .collect();
                 let targets = deref_expansion
-                    .blocked_by_nodes(self.ctxt())
+                    .blocked_by_nodes(BorrowAssignedPlace::Exclude, self.ctxt())
                     .map(|node| self.insert_pcg_node(node.into()))
                     .collect();
                 self.constructor().edges.insert(GraphEdge::DerefExpansion {

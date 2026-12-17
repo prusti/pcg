@@ -7,7 +7,10 @@ use crate::{
     borrow_pcg::{
         action::ApplyActionResult,
         borrow_pcg_edge::{BlockingNode, LocalNode},
-        edge_data::{LabelEdgeLifetimeProjections, LabelEdgePlaces, display_node_replacements},
+        edge_data::{
+            BorrowAssignedPlace, LabelEdgeLifetimeProjections, LabelEdgePlaces,
+            display_node_replacements,
+        },
         graph::join::JoinBorrowsArgs,
         region_projection::PcgLifetimeProjectionBase,
         validity_conditions::{
@@ -250,7 +253,7 @@ pub(crate) trait BorrowsStateLike<'tcx, EdgeKind = BorrowPcgEdgeKind<'tcx>, VC =
         let state = self.as_mut_ref();
         let removed = state.graph.remove(edge).is_some();
         if removed {
-            for node in edge.blocked_by_nodes(ctxt) {
+            for node in edge.blocked_by_nodes(BorrowAssignedPlace::Exclude, ctxt) {
                 if let PcgNode::Place(MaybeLabelledPlace::Current(place)) = node
                     && !state.graph.contains(node, ctxt)
                 {
@@ -525,14 +528,6 @@ impl<'a, 'tcx> BorrowsState<'a, 'tcx> {
         self.graph.filter_for_path(path, ctxt);
     }
 
-    pub(crate) fn edges_blocking<'slf, 'mir: 'slf>(
-        &'slf self,
-        node: BlockedNode<'tcx>,
-        ctxt: CompilerCtxt<'mir, 'tcx>,
-    ) -> Vec<BorrowPcgEdgeRef<'tcx, 'slf>> {
-        self.graph.edges_blocking(node, ctxt).collect()
-    }
-
     #[must_use]
     pub fn nodes_blocking<'slf, 'mir: 'slf>(
         &'slf self,
@@ -541,7 +536,10 @@ impl<'a, 'tcx> BorrowsState<'a, 'tcx> {
     ) -> HashSet<BlockingNode<'tcx>> {
         self.graph
             .edges_blocking(node, ctxt)
-            .flat_map(|e| e.blocked_by_nodes(ctxt).collect::<Vec<_>>())
+            .flat_map(|e| {
+                e.blocked_by_nodes(BorrowAssignedPlace::Exclude, ctxt)
+                    .collect::<Vec<_>>()
+            })
             .collect()
     }
 

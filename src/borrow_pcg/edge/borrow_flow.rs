@@ -9,8 +9,8 @@ use crate::{
         borrow_pcg_edge::{BlockedNode, LocalNode},
         edge::kind::BorrowPcgEdgeType,
         edge_data::{
-            EdgeData, LabelEdgeLifetimeProjections, LabelEdgePlaces, LabelNodePredicate,
-            NodeReplacement, conditionally_label_places,
+            BorrowAssignedPlace, EdgeData, LabelEdgeLifetimeProjections, LabelEdgePlaces,
+            LabelNodePredicate, NodeReplacement, conditionally_label_places,
         },
         has_pcs_elem::{
             LabelLifetimeProjection, LabelLifetimeProjectionResult, LabelNodeContext, LabelPlace,
@@ -133,6 +133,9 @@ where
         if short_matches {
             changed |= self.target.label_lifetime_projection(label);
         }
+        if self.source == self.target.rebase() {
+            return LabelLifetimeProjectionResult::ShouldCollapse;
+        }
         self.assert_validity(ctxt);
         changed
     }
@@ -183,6 +186,7 @@ where
 
     fn blocked_by_nodes<'slf>(
         &'slf self,
+        _assigned_place: BorrowAssignedPlace,
         _ctxt: Ctxt,
     ) -> Box<dyn Iterator<Item = LocalNode<'tcx, P>> + 'slf>
     where

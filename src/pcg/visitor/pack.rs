@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod tests;
+
 use std::borrow::Cow;
 
 use super::PcgError;
@@ -11,7 +14,7 @@ use crate::{
             deref::DerefEdge,
             kind::BorrowPcgEdgeKind,
         },
-        edge_data::EdgeData,
+        edge_data::{BorrowAssignedPlace, EdgeData},
         graph::{Conditioned, frozen::FrozenGraphRef},
         region_projection::{LifetimeProjectionLabel, LocalLifetimeProjection, PlaceOrConst},
     },
@@ -85,7 +88,7 @@ impl<'pcg, 'a: 'pcg, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx> + DebugCtxt>
             // So each removal is identified in the graph the previous one left.
             let Some(action) = self.identify_leaf_edges_to_remove(for_place) else {
                 self.merge_settled_snapshots()?;
-                break self.finish_weakening_places_with_dead_lifetime_projections(&removed_edges);
+                break self.weaken_places_with_dead_lifetime_projections(&removed_edges);
             };
             match action {
                 RemovalAction::RemoveDerefEdgesTo(place, edges, reason) => {
@@ -232,7 +235,7 @@ impl<'pcg, 'a: 'pcg, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx> + DebugCtxt>
                 delegations.push(edge);
                 continue;
             }
-            for node in edge.blocked_by_nodes(ctxt) {
+            for node in edge.blocked_by_nodes(BorrowAssignedPlace::Exclude, ctxt) {
                 worklist.extend(
                     graph
                         .edges_blocking(node.into(), ctxt)
@@ -346,7 +349,10 @@ impl<'pcg, 'a: 'pcg, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx> + DebugCtxt>
                     candidates.remove(&node);
                 }
             }
-            for node in edge.kind.blocked_by_nodes(ctxt) {
+            for node in edge
+                .kind
+                .blocked_by_nodes(BorrowAssignedPlace::Exclude, ctxt)
+            {
                 let node = node.into();
                 if candidates
                     .get(&node)
@@ -504,7 +510,7 @@ impl<'pcg, 'a: 'pcg, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx> + DebugCtxt>
                 }
             } else {
                 let mut why_killed_reasons = Vec::new();
-                for node in edge.blocked_by_nodes(self.ctxt) {
+                for node in edge.blocked_by_nodes(BorrowAssignedPlace::Exclude, self.ctxt) {
                     if let ShouldKillNode::Yes { reason } = should_kill_node(node, &fg) {
                         why_killed_reasons.push(format!(
                             "{}: {}",
@@ -542,7 +548,7 @@ impl<'pcg, 'a: 'pcg, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx> + DebugCtxt>
                 }
             }
         };
-        let leaf_edges = fg.leaf_edges(self.ctxt);
+        let leaf_edges = fg.removable_edges(ctxt.bc_ctxt());
         let deref_edges = || {
             leaf_edges.iter().filter_map(|edge| match edge.kind {
                 BorrowPcgEdgeKind::Deref(deref) => Some((edge, deref)),
