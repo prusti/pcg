@@ -20,7 +20,7 @@ use crate::{
         obtain::{PlaceCollapser, PlaceObtainer},
     },
     utils::{
-        DataflowCtxt, DebugCtxt, HasPlace, PackStrategy, Place,
+        DataflowCtxt, DebugCtxt, HasPlace, PackStrategy, Place, PlaceLike,
         data_structures::{HashMap, HashSet},
         display::DisplayWithCompilerCtxt,
         maybe_old::MaybeLabelledPlace,
@@ -118,11 +118,11 @@ impl<'pcg, 'a: 'pcg, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx> + DebugCtxt>
     /// also keeps alive the borrows leading to it. The borrow checker doesn't
     /// see this: for `let r = &mut x; let p = r as *mut i32; x = 1; *p = 2;` it
     /// accepts the access to `x`, since `r` is dead. Such an access invalidates
-    /// the raw pointers derived from the loan, so the delegations are removed:
-    /// the raw pointers no longer give access to the loaned place. The raw
-    /// pointers keep their own capability, since their values stay valid (`p`
-    /// can still be copied). A delegation of `place` itself is unaffected, since
-    /// `place` is not lent out to the raw pointer.
+    /// the raw pointers derived from the loan, so the delegations are removed
+    /// and the raw pointers lose their capability. A delegation of `place`
+    /// itself is unaffected, since `place` is not lent out to the raw pointer.
+    /// A delegation of a strict projection of `place` is cut, since it keeps
+    /// `place` expanded.
     pub(crate) fn cut_delegations_through_loans_of(
         &mut self,
         place: Place<'tcx>,
@@ -166,6 +166,15 @@ impl<'pcg, 'a: 'pcg, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx> + DebugCtxt>
     /// The whole aliased place is used rather than the corresponding subplace,
     /// since a pointer cast may have changed the pointee type. This can only
     /// cut more delegations, never fewer.
+    ///
+    /// The delegations of strict projections of an accessed place are
+    /// included as well, even without a loan in between: for
+    /// `let r = &mut s; let p = &raw mut (*r).f; *r = S { f: 2 }; *p;` the
+    /// delegation of `(*r).f` keeps `*r` expanded, so the write to `*r` could
+    /// not pack it and weaken its capability. This holds at any depth, e.g.
+    /// for `(*r).f1.f2.f3`, but not through a reference: for
+    /// `p = &raw mut (*(*r).f).g`, a write to `*r` replaces the reference
+    /// `(*r).f`, not the memory `p` points to, so `p` stays valid.
     fn delegations_through_loans_of(&self, place: Place<'tcx>) -> Vec<BorrowPcgEdge<'tcx>> {
         let ctxt = self.ctxt.bc_ctxt();
         let graph = self.pcg.borrows_graph();
@@ -186,18 +195,30 @@ impl<'pcg, 'a: 'pcg, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx> + DebugCtxt>
             .collect::<Vec<_>>();
         let mut worklist = graph
             .edges()
-            .filter(|edge| {
-                let BorrowPcgEdgeKind::Borrow(borrow) = edge.kind else {
-                    return false;
-                };
-                borrow
+            .filter(|edge| match edge.kind {
+                BorrowPcgEdgeKind::Borrow(borrow) => borrow
                     .blocked_place
                     .as_current_place()
                     .is_some_and(|blocked| {
                         accessed
                             .iter()
                             .any(|&accessed| blocked.conflicts_with(accessed))
-                    })
+                    }),
+                // A delegation of a strict projection of the accessed place
+                // keeps the accessed place expanded, so it cannot be packed
+                // to regain its capability. A projection through a reference
+                // is excluded: it lies in the memory the reference points to,
+                // which an access to the accessed place does not touch.
+                BorrowPcgEdgeKind::Delegation(delegation) => delegation
+                    .aliased_place
+                    .as_current_place()
+                    .is_some_and(|aliased| {
+                        accessed.iter().any(|&accessed| {
+                            accessed.is_strict_prefix_of(aliased)
+                                && !aliased.projects_indirection_from(accessed, ctxt)
+                        })
+                    }),
+                _ => false,
             })
             .map(BorrowPcgEdgeLike::to_owned_edge)
             .collect::<Vec<_>>();
