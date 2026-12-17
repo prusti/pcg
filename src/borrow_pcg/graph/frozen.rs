@@ -7,7 +7,7 @@ use crate::{
     borrow_pcg::{
         borrow_pcg_edge::{BlockedNode, BorrowPcgEdgeRef, LocalNode},
         edge::kind::BorrowPcgEdgeKind,
-        edge_data::EdgeData,
+        edge_data::{BorrowAssignedPlace, EdgeData},
         validity_conditions::ValidityConditions,
     },
     pcg::{PcgNode, PcgNodeLike, PcgNodeWithPlace},
@@ -149,24 +149,15 @@ impl<'graph, 'tcx> FrozenGraphRef<'graph, 'tcx> {
         edge: &'slf BorrowPcgEdgeKind<'tcx>,
         ctxt: CompilerCtxt<'_, 'tcx>,
     ) -> impl Iterator<Item = BorrowPcgEdgeRef<'tcx, 'graph>> + 'slf {
-        let index = self.edges_blocking(ctxt);
-        let blocking = move |node: PcgNode<'tcx>| index.get(&node).into_iter().flatten().copied();
-        let structural = edge
-            .blocked_by_nodes(ctxt)
-            .flat_map(move |node| blocking(node.into()));
-
-        // A mutable child must return the capability to this version of the
-        // assigned place before the parent borrow can end, regardless of
-        // lifetime projection labels.
-        let assigned_ref = match edge {
-            BorrowPcgEdgeKind::Borrow(borrow) => Some(PcgNode::Place(borrow.assigned_ref())),
-            _ => None,
-        };
-        let permission = assigned_ref
-            .into_iter()
-            .flat_map(blocking)
-            .filter(|edge| matches!(edge.kind, BorrowPcgEdgeKind::Borrow(child) if child.is_mut()));
-        structural.chain(permission)
+        let edges_blocking = self.edges_blocking(ctxt);
+        edge.blocked_by_nodes(BorrowAssignedPlace::Include, ctxt)
+            .flat_map(move |node| {
+                edges_blocking
+                    .get(&node.into())
+                    .into_iter()
+                    .flatten()
+                    .copied()
+            })
     }
 
     pub(crate) fn removable_edges(
@@ -221,7 +212,7 @@ impl<'graph, 'tcx> FrozenGraphRef<'graph, 'tcx> {
             ) -> bool {
                 let curr = self.last();
                 let blocking_edges = curr
-                    .blocked_by_nodes(ctxt)
+                    .blocked_by_nodes(BorrowAssignedPlace::Exclude, ctxt)
                     .flat_map(|node| graph.get_edges_blocking(node.into(), ctxt))
                     .unique();
                 for edge in blocking_edges {

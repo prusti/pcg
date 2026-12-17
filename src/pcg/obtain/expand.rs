@@ -359,6 +359,23 @@ pub(crate) trait PlaceExpander<'a, 'tcx: 'a>:
                     )
                     .into(),
                 )?;
+                self.apply_action(
+                    BorrowPcgAction::add_edge(
+                        BorrowPcgEdge::new(
+                            BorrowFlowEdge::new(
+                                deref.blocked_lifetime_projection.into(),
+                                deref
+                                    .blocked_lifetime_projection
+                                    .with_placeholder_label(ctxt),
+                                BorrowFlowEdgeKind::Future(FutureEdgeKind::ToFutureSelf),
+                            )
+                            .into(),
+                            self.path_conditions(),
+                        ),
+                        "block deref: placeholder bookkeeping",
+                    )
+                    .into(),
+                )?;
             }
             Ok(true)
         } else if matches!(expansion.kind, ProjectionKind::DerefRawPtr(_)) {

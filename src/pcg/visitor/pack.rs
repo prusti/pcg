@@ -14,7 +14,7 @@ use crate::{
             deref::DerefEdge,
             kind::BorrowPcgEdgeKind,
         },
-        edge_data::EdgeData,
+        edge_data::{BorrowAssignedPlace, EdgeData},
         graph::{Conditioned, frozen::FrozenGraphRef},
         region_projection::{LifetimeProjectionLabel, LocalLifetimeProjection, PlaceOrConst},
     },
@@ -235,7 +235,7 @@ impl<'pcg, 'a: 'pcg, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx> + DebugCtxt>
                 delegations.push(edge);
                 continue;
             }
-            for node in edge.blocked_by_nodes(ctxt) {
+            for node in edge.blocked_by_nodes(BorrowAssignedPlace::Exclude, ctxt) {
                 worklist.extend(
                     graph
                         .edges_blocking(node.into(), ctxt)
@@ -349,7 +349,10 @@ impl<'pcg, 'a: 'pcg, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx> + DebugCtxt>
                     candidates.remove(&node);
                 }
             }
-            for node in edge.kind.blocked_by_nodes(ctxt) {
+            for node in edge
+                .kind
+                .blocked_by_nodes(BorrowAssignedPlace::Exclude, ctxt)
+            {
                 let node = node.into();
                 if candidates
                     .get(&node)
@@ -507,7 +510,7 @@ impl<'pcg, 'a: 'pcg, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx> + DebugCtxt>
                 }
             } else {
                 let mut why_killed_reasons = Vec::new();
-                for node in edge.blocked_by_nodes(self.ctxt) {
+                for node in edge.blocked_by_nodes(BorrowAssignedPlace::Exclude, self.ctxt) {
                     if let ShouldKillNode::Yes { reason } = should_kill_node(node, &fg) {
                         why_killed_reasons.push(format!(
                             "{}: {}",

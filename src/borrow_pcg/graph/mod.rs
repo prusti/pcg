@@ -10,7 +10,7 @@ use std::{borrow::Cow, marker::PhantomData};
 
 use crate::{
     borrow_pcg::{
-        edge_data::{LabelEdgeLifetimeProjections, LabelNodePredicate},
+        edge_data::{BorrowAssignedPlace, LabelEdgeLifetimeProjections, LabelNodePredicate},
         has_pcs_elem::LabelLifetimeProjectionResult,
         region_projection::LifetimeProjectionLabel,
         validity_conditions::ValidityConditionOps,
@@ -154,7 +154,11 @@ impl<'tcx, EdgeKind, VC> BorrowsGraph<'tcx, EdgeKind, VC> {
             .flat_map(|edge| {
                 edge.kind
                     .blocked_nodes(ctxt)
-                    .chain(edge.kind.blocked_by_nodes(ctxt).map(Into::into))
+                    .chain(
+                        edge.kind
+                            .blocked_by_nodes(BorrowAssignedPlace::Exclude, ctxt)
+                            .map(Into::into),
+                    )
                     .collect::<Vec<_>>()
             })
             .collect()
@@ -200,7 +204,7 @@ impl<'tcx, P: PcgNodeComponent, VC> BorrowsGraph<'tcx, BorrowPcgEdgeKind<'tcx, P
                     continue 'outer;
                 }
             }
-            for blocked_by in edge.blocked_by_nodes(ctxt) {
+            for blocked_by in edge.blocked_by_nodes(BorrowAssignedPlace::Exclude, ctxt) {
                 if !abstraction.is_blocked_by(blocked_by, ctxt) {
                     continue 'outer;
                 }
@@ -248,8 +252,11 @@ impl<'tcx, P: PcgNodeComponent, VC> BorrowsGraph<'tcx, BorrowPcgEdgeKind<'tcx, P
     where
         BorrowPcgEdgeKind<'tcx, P>: EdgeData<'tcx, Ctxt, P>,
     {
-        self.edges()
-            .filter(move |edge| edge.kind.blocked_by_nodes(ctxt).contains(&node))
+        self.edges().filter(move |edge| {
+            edge.kind
+                .blocked_by_nodes(BorrowAssignedPlace::Exclude, ctxt)
+                .contains(&node)
+        })
     }
 }
 
@@ -406,7 +413,7 @@ impl<'tcx> BorrowsGraph<'tcx> {
         Edge: EdgeData<'tcx, Ctxt>,
         'tcx: 'a,
     {
-        for n in edge.blocked_by_nodes(ctxt) {
+        for n in edge.blocked_by_nodes(BorrowAssignedPlace::Exclude, ctxt) {
             if blocking_map.has_edge_blocking(n.into(), ctxt) {
                 return false;
             }
@@ -598,9 +605,11 @@ impl<'tcx, EdgeKind: Eq + std::hash::Hash, VC> BorrowsGraph<'tcx, EdgeKind, VC> 
         let node = node.into();
         self.edges().any(|edge| {
             edge.kind.blocks_node(node, ctxt)
-                || node
-                    .as_local_node()
-                    .is_some_and(|blocking| edge.kind.blocked_by_nodes(ctxt).contains(&blocking))
+                || node.as_local_node().is_some_and(|blocking| {
+                    edge.kind
+                        .blocked_by_nodes(BorrowAssignedPlace::Exclude, ctxt)
+                        .contains(&blocking)
+                })
         })
     }
 

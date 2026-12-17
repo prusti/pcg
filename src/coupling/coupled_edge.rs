@@ -12,7 +12,9 @@ use crate::{
             FunctionCallOrLoop, function::FunctionCallAbstractionEdgeMetadata,
             r#loop::LoopAbstractionEdgeMetadata,
         },
-        edge_data::{EdgeData, LabelEdgePlaces, LabelNodePredicate, NodeReplacement},
+        edge_data::{
+            BorrowAssignedPlace, EdgeData, LabelEdgePlaces, LabelNodePredicate, NodeReplacement,
+        },
         graph::Conditioned,
         has_pcs_elem::{LabelPlace, PlaceLabeller},
         validity_conditions::ValidityConditions,
@@ -64,6 +66,7 @@ impl<'tcx, Ctxt, P: PcgPlace<'tcx, Ctxt>> EdgeData<'tcx, Ctxt, P> for PcgCoupled
 
     fn blocked_by_nodes<'slf>(
         &'slf self,
+        _assigned_place: BorrowAssignedPlace,
         _ctxt: Ctxt,
     ) -> Box<dyn Iterator<Item = LocalNode<'tcx, P>> + 'slf>
     where
@@ -91,14 +94,19 @@ impl<'a, 'tcx, BC: Copy, T: EdgeData<'tcx, CompilerCtxt<'a, 'tcx, BC>>>
 
     fn blocked_by_nodes<'slf>(
         &'slf self,
+        assigned_place: BorrowAssignedPlace,
         ctxt: CompilerCtxt<'a, 'tcx, BC>,
     ) -> Box<dyn Iterator<Item = LocalNode<'tcx>> + 'slf>
     where
         'tcx: 'slf,
     {
         match self {
-            MaybeCoupledEdgeKind::Coupled(coupled) => coupled.blocked_by_nodes(ctxt),
-            MaybeCoupledEdgeKind::NotCoupled(normal) => normal.blocked_by_nodes(ctxt),
+            MaybeCoupledEdgeKind::Coupled(coupled) => {
+                coupled.blocked_by_nodes(assigned_place, ctxt)
+            }
+            MaybeCoupledEdgeKind::NotCoupled(normal) => {
+                normal.blocked_by_nodes(assigned_place, ctxt)
+            }
         }
     }
 }

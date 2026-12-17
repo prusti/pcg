@@ -23,6 +23,17 @@ use crate::{
 
 use super::borrow_pcg_edge::{BlockedNode, LocalNode};
 
+/// Whether a borrow edge counts the place its reference is assigned to among
+/// the nodes blocking it, in addition to the assigned lifetime projection.
+///
+/// Including it records that a borrow of the assigned place must end before
+/// the borrow stored in that place can be removed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BorrowAssignedPlace {
+    Include,
+    Exclude,
+}
+
 /// A trait for data that represents a hyperedge in the Borrow PCG.
 pub trait EdgeData<'tcx, Ctxt: Copy, P: Copy + PartialEq = Place<'tcx>> {
     /// For an edge A -> B, this returns the set of nodes A. In general, the capabilities
@@ -38,6 +49,7 @@ pub trait EdgeData<'tcx, Ctxt: Copy, P: Copy + PartialEq = Place<'tcx>> {
     /// obtain their capabilities from the nodes A.
     fn blocked_by_nodes<'slf>(
         &'slf self,
+        assigned_place: BorrowAssignedPlace,
         ctxt: Ctxt,
     ) -> Box<dyn Iterator<Item = LocalNode<'tcx, P>> + 'slf>
     where
@@ -48,7 +60,8 @@ pub trait EdgeData<'tcx, Ctxt: Copy, P: Copy + PartialEq = Place<'tcx>> {
     }
 
     fn is_blocked_by(&self, node: LocalNode<'tcx, P>, ctxt: Ctxt) -> bool {
-        self.blocked_by_nodes(ctxt).any(|n| n == node)
+        self.blocked_by_nodes(BorrowAssignedPlace::Exclude, ctxt)
+            .any(|n| n == node)
     }
 
     fn nodes<'slf>(
@@ -68,8 +81,10 @@ pub trait EdgeData<'tcx, Ctxt: Copy, P: Copy + PartialEq = Place<'tcx>> {
         P: 'slf,
     {
         Box::new(
-            self.blocked_nodes(ctxt)
-                .chain(self.blocked_by_nodes(ctxt).map(Into::into)),
+            self.blocked_nodes(ctxt).chain(
+                self.blocked_by_nodes(BorrowAssignedPlace::Exclude, ctxt)
+                    .map(Into::into),
+            ),
         )
     }
 
@@ -98,12 +113,13 @@ where
 
     fn blocked_by_nodes<'slf>(
         &'slf self,
+        assigned_place: BorrowAssignedPlace,
         ctxt: Ctxt,
     ) -> Box<dyn Iterator<Item = LocalNode<'tcx, P>> + 'slf>
     where
         'tcx: 'slf,
     {
-        self.value.blocked_by_nodes(ctxt)
+        self.value.blocked_by_nodes(assigned_place, ctxt)
     }
 
     fn blocks_node(&self, node: BlockedNode<'tcx, P>, ctxt: Ctxt) -> bool {
@@ -131,8 +147,10 @@ where
         P: 'slf,
     {
         Box::new(
-            self.blocked_nodes(ctxt)
-                .chain(self.blocked_by_nodes(ctxt).map(Into::into)),
+            self.blocked_nodes(ctxt).chain(
+                self.blocked_by_nodes(BorrowAssignedPlace::Exclude, ctxt)
+                    .map(Into::into),
+            ),
         )
     }
 
@@ -160,12 +178,13 @@ where
 
     fn blocked_by_nodes<'slf>(
         &'slf self,
+        assigned_place: BorrowAssignedPlace,
         ctxt: Ctxt,
     ) -> Box<dyn Iterator<Item = LocalNode<'tcx, Place<'tcx>>> + 'slf>
     where
         'tcx: 'slf,
     {
-        self.kind().blocked_by_nodes(ctxt)
+        self.kind().blocked_by_nodes(assigned_place, ctxt)
     }
 
     fn blocks_node(&self, node: BlockedNode<'tcx, Place<'tcx>>, ctxt: Ctxt) -> bool {
@@ -551,6 +570,7 @@ macro_rules! edgedata_enum {
 
                 fn blocked_by_nodes<'slf>(
                     &'slf self,
+                    assigned_place: $crate::borrow_pcg::edge_data::BorrowAssignedPlace,
                     ctxt: Ctxt,
                 ) -> Box<dyn Iterator<Item = LocalNode<'tcx, P>> + 'slf>
                 where
@@ -558,7 +578,7 @@ macro_rules! edgedata_enum {
                 {
                     match self {
                         $(
-                            $enum_name::$variant_name(inner) => inner.blocked_by_nodes(ctxt),
+                            $enum_name::$variant_name(inner) => inner.blocked_by_nodes(assigned_place, ctxt),
                         )+
                     }
                 }

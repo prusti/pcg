@@ -4,8 +4,8 @@ use crate::{
         borrow_pcg_edge::{BlockedNode, LocalNode},
         edge::kind::BorrowPcgEdgeType,
         edge_data::{
-            EdgeData, LabelEdgeLifetimeProjections, LabelEdgePlaces, LabelNodePredicate,
-            NodeReplacement, conditionally_label_places,
+            BorrowAssignedPlace, EdgeData, LabelEdgeLifetimeProjections, LabelEdgePlaces,
+            LabelNodePredicate, NodeReplacement, conditionally_label_places,
         },
         has_pcs_elem::{
             LabelLifetimeProjectionResult, LabelNodeContext, LabelPlace, PlaceLabeller,
@@ -141,6 +141,7 @@ impl<'tcx, Ctxt: Copy, P: PcgPlace<'tcx, Ctxt>> EdgeData<'tcx, Ctxt, P>
 
     fn blocked_by_nodes<'slf>(
         &'slf self,
+        _assigned_place: BorrowAssignedPlace,
         ctxt: Ctxt,
     ) -> Box<dyn Iterator<Item = LocalNode<'tcx, P>> + 'slf>
     where

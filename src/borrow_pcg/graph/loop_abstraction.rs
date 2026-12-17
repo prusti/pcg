@@ -11,7 +11,7 @@ use crate::{
             abstraction::{AbstractionBlockEdge, AbstractionEdge, r#loop::LoopAbstraction},
             kind::BorrowPcgEdgeKind,
         },
-        edge_data::{EdgeData, LabelNodePredicate},
+        edge_data::{BorrowAssignedPlace, EdgeData, LabelNodePredicate},
         graph::{BorrowsGraph, join::JoinBorrowsArgs},
         region_projection::{
             HasTy, LifetimeProjection, LifetimeProjectionIdx, LifetimeProjectionLabel,
@@ -307,7 +307,7 @@ impl<'tcx> BorrowsGraph<'tcx> {
                     return None;
                 };
                 let blocked_by: HashSet<_> = loop_edge
-                    .blocked_by_nodes(ctxt)
+                    .blocked_by_nodes(BorrowAssignedPlace::Exclude, ctxt)
                     .map(|n| n.to_pcg_node(ctxt))
                     .collect();
                 loop_edge
@@ -572,7 +572,10 @@ impl<'tcx> BorrowsGraph<'tcx> {
         let abstraction_graph_nodes = abstraction_graph.nodes(ctxt);
         let abstraction_outputs = abstraction_graph
             .edges()
-            .flat_map(|edge| edge.blocked_by_nodes(ctxt).collect::<Vec<_>>())
+            .flat_map(|edge| {
+                edge.blocked_by_nodes(BorrowAssignedPlace::Exclude, ctxt)
+                    .collect::<Vec<_>>()
+            })
             .map(|node| node.to_pcg_node(ctxt))
             .collect::<HashSet<_>>();
         let mut to_cut = HashSet::default();
@@ -587,7 +590,9 @@ impl<'tcx> BorrowsGraph<'tcx> {
                 to_cut.extend(path);
                 continue;
             }
-            let blocked_by_nodes = last_edge.blocked_by_nodes(ctxt).collect::<Vec<_>>();
+            let blocked_by_nodes = last_edge
+                .blocked_by_nodes(BorrowAssignedPlace::Exclude, ctxt)
+                .collect::<Vec<_>>();
             if blocked_by_nodes
                 .iter()
                 .any(|node| abstraction_outputs.contains(&node.to_pcg_node(ctxt)))

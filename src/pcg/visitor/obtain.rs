@@ -13,7 +13,7 @@ use crate::{
             deref::DerefEdge,
             kind::{BorrowPcgEdgeKind, BorrowPcgEdgeType},
         },
-        edge_data::{EdgeData, LabelNodePredicate},
+        edge_data::{BorrowAssignedPlace, EdgeData, LabelNodePredicate},
         graph::Conditioned,
         state::{BorrowStateMutRef, BorrowsStateLike},
     },
@@ -398,7 +398,7 @@ impl<'state, 'a: 'state, 'tcx: 'a, Ctxt: DataflowCtxt<'a, 'tcx>>
                     ))
                 )
             })
-            .flat_map(|edge| edge.blocked_by_nodes(ctxt))
+            .flat_map(|edge| edge.blocked_by_nodes(BorrowAssignedPlace::Exclude, ctxt))
             .filter_map(|node| {
                 let PcgNode::LifetimeProjection(rp) = node else {
                     return None;

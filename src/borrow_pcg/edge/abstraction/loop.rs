@@ -7,8 +7,9 @@ use crate::{
         domain::LoopAbstractionOutput,
         edge::abstraction::{LoopAbstractionInput, function::AbstractionBlockEdgeWithMetadata},
         edge_data::{
-            EdgeData, LabelEdgeLifetimeProjections, LabelEdgePlaces, LabelNodePredicate,
-            NodeReplacement, label_edge_lifetime_projections_wrapper, label_edge_places_wrapper,
+            BorrowAssignedPlace, EdgeData, LabelEdgeLifetimeProjections, LabelEdgePlaces,
+            LabelNodePredicate, NodeReplacement, label_edge_lifetime_projections_wrapper,
+            label_edge_places_wrapper,
         },
         has_pcs_elem::{LabelLifetimeProjectionResult, PlaceLabeller},
         region_projection::LifetimeProjectionLabel,
@@ -67,12 +68,13 @@ where
 
     fn blocked_by_nodes<'slf>(
         &'slf self,
+        assigned_place: BorrowAssignedPlace,
         ctxt: Ctxt,
     ) -> Box<dyn Iterator<Item = LocalNode<'tcx, P>> + 'slf>
     where
         'tcx: 'slf,
     {
-        self.edge.blocked_by_nodes(ctxt)
+        self.edge.blocked_by_nodes(assigned_place, ctxt)
     }
 }
 
